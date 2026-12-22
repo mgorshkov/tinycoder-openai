@@ -137,10 +137,11 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := s.requestContext(r)
 	defer cancel()
 
-	// Reject an oversized prompt before opening a stream or generating. The
-	// streaming check only runs for a warm, idle model (R1); the Anthropic error
+	// Reject an oversized prompt before opening a stream or generating. An
+	// ordinary streaming check only runs for a warm, idle model (R1); Roo Code
+	// condense requests are counted and trimmed instead. The Anthropic error
 	// shape carries a type and message, but no code.
-	if err := s.checkContextWindow(ctx, modelID, genReq, req.Stream); err != nil {
+	if err := s.checkContextWindow(ctx, modelID, &genReq, req.Stream); err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}

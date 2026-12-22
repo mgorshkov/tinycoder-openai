@@ -126,9 +126,10 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := s.requestContext(r)
 	defer cancel()
 
-	// Reject an oversized prompt before opening a stream or generating. The
-	// streaming check only runs for a warm, idle model (R1).
-	if err := s.checkContextWindow(ctx, modelID, genReq, req.Stream); err != nil {
+	// Reject an oversized prompt before opening a stream or generating. An
+	// ordinary streaming check only runs for a warm, idle model (R1); Roo Code
+	// condense requests are counted and trimmed instead.
+	if err := s.checkContextWindow(ctx, modelID, &genReq, req.Stream); err != nil {
 		writeResponsesRequestError(w, err)
 		return
 	}

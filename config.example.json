@@ -3,46 +3,97 @@
   "public_url": "https://api.tinycoder.dev/v1",
   "api_keys": [],
   "tool_calling": true,
-  "allowed_origins": ["*"],
-
+  "allowed_origins": [
+    "*"
+  ],
   "models_dir": "/data/models",
   "scan_models_dir": false,
   "max_loaded_models": 1,
   "idle_timeout_sec": 900,
-
   "n_threads": 0,
-  "max_seq_len": 8192,
+  "max_seq_len": 262144,
   "default_max_tokens": 2048,
   "max_prompt_tokens": 32768,
   "request_timeout_sec": 600,
   "no_token_timeout_sec": 0,
   "hard_timeout_sec": 660,
   "max_concurrent_requests": 0,
-
   "preload": false,
   "preload_models": [],
   "preload_timeout_sec": 300,
-
   "log_level": "info",
-
   "models": [
     {
       "id": "qwen3.6-35b-a3b",
       "name": "Qwen3.6-35B-A3B",
-      "file": "qwen/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+      "file": "qwen/qwen3.6/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
       "architecture": "qwen35moe",
       "quantization": "UD-Q4_K_M",
-      "context_length": 8192,
+      "context_length": 262144,
       "description": "35B-A3B mixture-of-experts coding model (recommended)."
     },
     {
       "id": "qwen3.8-27b",
       "name": "Qwen3.8-27B",
-      "file": "qwen/Qwen3.8-27B-UD-Q4_K_M.gguf",
+      "file": "qwen/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_M.gguf",
       "architecture": "qwen35",
       "quantization": "UD-Q4_K_M",
-      "context_length": 8192,
+      "context_length": 262144,
       "description": "27B dense hybrid (gated-delta-net + full attention)."
+    },
+    {
+      "id": "qwen2.5-coder-1.5b",
+      "name": "Qwen2.5-Coder-1.5B",
+      "file": "qwen/qwen2.5/qwen2.5-coder-1.5b-instruct-q2_k.gguf",
+      "architecture": "qwen2",
+      "quantization": "Q2_K",
+      "context_length": 262144,
+      "description": "Lightweight fast coding model."
+    },
+    {
+      "id": "qwen2.5-coder-1.5b-iq3-xxs",
+      "name": "Qwen2.5-Coder-1.5B IQ3_XXS",
+      "file": "qwen/qwen2.5/qwen2.5-coder-1.5b-iq3_xxs-imat.gguf",
+      "architecture": "qwen2",
+      "quantization": "IQ3_XXS",
+      "context_length": 262144,
+      "description": "Higher-quality 1.5B benchmark variant."
+    },
+    {
+      "id": "qwen3.5-4b",
+      "name": "Qwen3.5-4B",
+      "file": "qwen/qwen3.5/Qwen3.5-4B-Q4_K_M.gguf",
+      "architecture": "qwen35",
+      "quantization": "Q4_K_M",
+      "context_length": 262144,
+      "description": "4B dense model; fast small-model option."
+    },
+    {
+      "id": "qwen2.5-coder-7b",
+      "name": "Qwen2.5-Coder-7B",
+      "file": "qwen/qwen2.5/qwen2.5-coder-7b-instruct-iq3_xxs-imat.gguf",
+      "architecture": "qwen2",
+      "quantization": "IQ3_XXS",
+      "context_length": 262144,
+      "description": "Recommended balanced 7B coding model."
+    },
+    {
+      "id": "qwen2.5-coder-7b-iq2-s",
+      "name": "Qwen2.5-Coder-7B IQ2_S",
+      "file": "qwen/qwen2.5/Qwen2.5-Coder-7B-Instruct-IQ2_S.gguf",
+      "architecture": "qwen2",
+      "quantization": "IQ2_S",
+      "context_length": 262144,
+      "description": "Lower-bit 7B benchmark variant."
+    },
+    {
+      "id": "gemma4-26b-a4b",
+      "name": "Gemma 4 26B-A4B IT",
+      "file": "gemma/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
+      "architecture": "gemma4",
+      "quantization": "QAT-UD-Q4_K_XL",
+      "context_length": 262144,
+      "description": "Instruction-tuned Gemma MoE."
     },
     {
       "id": "exlv3",
@@ -50,35 +101,8 @@
       "file": "qwen/qwen3.8-27b/qwen3.8-27B-exl3-1.60bpw",
       "architecture": "qwen35",
       "quantization": "EXL3-1.60bpw",
-      "context_length": 8192,
-      "description": "27B dense hybrid loaded from an EXL3 (ExLlamaV3) 1.60 bpw safetensors checkpoint directory."
-    },
-    {
-      "id": "qwen2.5-coder-1.5b",
-      "name": "Qwen2.5-Coder-1.5B",
-      "file": "qwen/Qwen2.5-Coder-1.5B-Instruct-Q2_K.gguf",
-      "architecture": "qwen2",
-      "quantization": "Q2_K",
-      "context_length": 4096,
-      "description": "Lightweight fast coding model."
-    },
-    {
-      "id": "qwen2.5-coder-7b",
-      "name": "Qwen2.5-Coder-7B",
-      "file": "qwen/Qwen2.5-Coder-7B-Instruct-IQ3_XXS.gguf",
-      "architecture": "qwen2",
-      "quantization": "IQ3_XXS",
-      "context_length": 4096,
-      "description": "Recommended balanced 7B coding model."
-    },
-    {
-      "id": "gemma4-26b-a4b",
-      "name": "Gemma 4 26B-A4B IT",
-      "file": "gemma/gemma-4-26b-a4b-it-Q4_K_XL.gguf",
-      "architecture": "gemma4",
-      "quantization": "Q4_K_XL",
-      "context_length": 8192,
-      "description": "Instruction-tuned Gemma MoE."
+      "context_length": 12288,
+      "description": "27B dense hybrid loaded from an EXL3 checkpoint directory; the 1.60 bpw benchmark granted 12,288 tokens on an 11 GB card."
     },
     {
       "id": "bonsai-2-27b",
@@ -86,8 +110,98 @@
       "file": "bonsai/Ternary-Bonsai-2-27B-PQ2_0.gguf",
       "architecture": "bonsai",
       "quantization": "Q2_0",
-      "context_length": 8192,
-      "description": "27B ternary-weight model (Q2_0) — extremely low-bit footprint."
+      "context_length": 64256,
+      "description": "27B ternary-weight model (PQ2_0); benchmarked to 64,256 tokens on an 11 GB card."
+    },
+    {
+      "id": "bonsai-2-27b-ptq1-0",
+      "name": "Ternary Bonsai 2 27B PTQ1_0",
+      "file": "bonsai/Ternary-Bonsai-2-27B-PTQ1_0.gguf",
+      "architecture": "bonsai",
+      "quantization": "PTQ1_0",
+      "context_length": 64256,
+      "description": "Lower-bit 27B ternary-weight benchmark variant."
+    },
+    {
+      "id": "ornith-1.5-9b",
+      "name": "Ornith-1.5-9B",
+      "file": "ornith/Ornith-1.5-9B-Q4_K_M.gguf",
+      "architecture": "qwen35",
+      "quantization": "Q4_K_M",
+      "context_length": 196352,
+      "description": "9B dense hybrid; benchmarked long-context coding model (196,352 tokens granted on an 11 GB card)."
+    },
+    {
+      "id": "ornith-1.5-35b-a3b",
+      "name": "Ornith-1.5-35B-A3B",
+      "file": "ornith/Ornith-1.5-35B-A3B-Q8_0.gguf",
+      "architecture": "qwen35moe",
+      "quantization": "Q8_0",
+      "context_length": 262144,
+      "description": "35B-A3B mixture-of-experts benchmark model."
+    },
+    {
+      "id": "inkling-2-mini",
+      "name": "Inkling-2-Mini",
+      "file": "inkling/inkling-2-mini/Inkling-2-Mini-UD-IQ2_XXS.gguf",
+      "architecture": "inkling2",
+      "quantization": "IQ2_XXS",
+      "context_length": 262144,
+      "description": "26.4B-parameter looped mixture-of-experts benchmark model."
+    },
+    {
+      "id": "gigachat3.1-10b-a1.8b-q6-k",
+      "name": "GigaChat3.1-10B-A1.8B Q6_K",
+      "file": "gigachat/GigaChat3.1-10B-A1.8B-q6_K.gguf",
+      "architecture": "deepseek2",
+      "quantization": "Q6_K",
+      "context_length": 262144,
+      "description": "10B-A1.8B MLA + MoE benchmark model."
+    },
+    {
+      "id": "gigachat3.1-10b-a1.8b-q4-k-m",
+      "name": "GigaChat3.1-10B-A1.8B Q4_K_M",
+      "file": "gigachat/GigaChat3.1-10B-A1.8B-q4_K_M.gguf",
+      "architecture": "deepseek2",
+      "quantization": "Q4_K_M",
+      "context_length": 262144,
+      "description": "Lower-bit GigaChat 10B-A1.8B benchmark variant."
+    },
+    {
+      "id": "nemotron-3.5-bolt-e4b",
+      "name": "NVIDIA Nemotron-3.5-Bolt-E4B",
+      "file": "nemotron/NVIDIA-Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
+      "architecture": "gemma4",
+      "quantization": "Q4_K_M",
+      "context_length": 262144,
+      "description": "NVIDIA Nemotron 3.5 Bolt E4B benchmark model."
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "name": "Qwen4-35B-A3B",
+      "file": "qwen/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+      "architecture": "qwen4exp",
+      "quantization": "UD-IQ4_XS",
+      "context_length": 262144,
+      "description": "41-block hybrid MoE benchmark model (two-part split GGUF)."
+    },
+    {
+      "id": "glm-5.3-flash",
+      "name": "GLM-5.3-Flash",
+      "file": "glm/GLM-5.3-Flash-UD-IQ2_XXS.gguf",
+      "architecture": "glm5-next",
+      "quantization": "UD-IQ2_XXS",
+      "context_length": 262144,
+      "description": "320B-A18B CPU-path benchmark model."
+    },
+    {
+      "id": "qwen2.5-0.5b",
+      "name": "Qwen2.5-0.5B-Instruct",
+      "file": "qwen/qwen2.5/Qwen2.5-0.5B-Instruct-Q2_K.gguf",
+      "architecture": "qwen2",
+      "quantization": "Q2_K",
+      "context_length": 262144,
+      "description": "Smallest fast Qwen2.5 benchmark model."
     }
   ]
 }

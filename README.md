@@ -170,11 +170,22 @@ the OpenAI-compatible endpoints (`/v1/completions`, `/v1/chat/completions`,
 `{"error":{"type":"invalid_request_error","code":"context_length_exceeded"}}`.
 The Anthropic-shaped `POST /v1/messages` instead returns
 `{"type":"error","error":{"type":"invalid_request_error","message":"..."}}`,
-which carries no `code` field. Streaming requests preflight the prompt only when
-the model is already resident and idle, so a cold or busy stream surfaces the
-same refusal as an SSE `error` event (OpenAI-shaped on the OpenAI-compatible
+which carries no `code` field. Ordinary streaming requests preflight the prompt
+only when the model is already resident and idle, so a cold or busy stream
+surfaces the same refusal as an SSE `error` event (OpenAI-shaped on the OpenAI-compatible
 streams, Anthropic-shaped on `/v1/messages`) rather than an empty success with
 `finish_reason: "stop"`.
+
+Roo Code's context-condensing call is the exception: its client-side context
+window can be larger than the served model's, so the gateway recognizes Roo's
+summarization system prompt and drops the oldest history messages until the
+request fits (the system prompt and final condense instruction are preserved),
+logging the original/trimmed token counts and the number of dropped messages.
+Other requests keep the `400` above. The default window is **262,144 tokens
+(256K)**; `max_seq_len` and per-model `context_length` override it, and the
+built-in registry covers the checkpoints benchmarked in
+`../tinycoder-inference` (including the Ornith, Bonsai, GigaChat, Nemotron,
+Inkling, Qwen4, GLM, and Qwen2.5/Qwen3.5 variants).
 
 ### Health and readiness
 
@@ -335,7 +346,7 @@ Precedence: **flags > environment > JSON file > built-in defaults**.
 | `--log-level` | `TINYCODER_LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `--model` | — | — | Serve exactly this model, replacing the config `models` registry |
 | `--model-id` | — | slugified base name of the file without a `.gguf` extension | Served id for `--model` |
-| `--ctx` | — | `0` (inherits `max_seq_len`) | Context window for the flag-provided model; `0` inherits `max_seq_len` (8192 by default) |
+| `--ctx` | — | `0` (inherits `max_seq_len`) | Context window for the flag-provided model; `0` inherits `max_seq_len` (262144 by default) |
 
 For one-model-per-process operation (like `llama-server`) the binary can serve
 a single model without a config-file registry:
@@ -352,7 +363,7 @@ file's first entry. `--model-id` defaults to the slugified base name of the file
 without a `.gguf` extension (other dotted suffixes are part of the name, e.g. an
 EXL3 checkpoint directory), a relative `--model` is resolved against the process
 working directory (not `models_dir`), and `--ctx 0` (the default) inherits
-`max_seq_len` (8192 by default). `--model-id` or `--ctx` without `--model` is a
+`max_seq_len` (262144 by default). `--model-id` or `--ctx` without `--model` is a
 startup error.
 
 Because `--model` replaces the registry, any `preload_models` from the config

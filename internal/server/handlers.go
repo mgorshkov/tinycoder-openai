@@ -158,9 +158,10 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 	defer cancel()
 
 	// Reject a prompt that cannot fit the model's window before opening any
-	// stream. Streaming requests are only preflighted when the model is already
-	// warm and idle; a cold or busy stream opens immediately, as before.
-	if err := s.checkContextWindow(ctx, modelID, genReq, req.Stream); err != nil {
+	// stream. Ordinary streaming requests are only preflighted when the model
+	// is already warm and idle; a cold or busy stream opens immediately, as
+	// before. Roo Code condense requests are counted and trimmed instead.
+	if err := s.checkContextWindow(ctx, modelID, &genReq, req.Stream); err != nil {
 		s.writeGenerateError(w, err)
 		return
 	}
@@ -355,24 +356,43 @@ func (s *Server) buildRequest(req generationRequest, chatRequired bool, toolInst
 // The preflight is best-effort: a failure to determine the prompt size
 // (tokenizer unavailable, model load error) returns nil, leaving generation to
 // surface the error as it did before.
-func (s *Server) checkContextWindow(ctx context.Context, modelID string, genReq engine.GenerateRequest, streaming bool) error {
+//
+// Roo Code's context-condensing call is the one exception to the over-window
+// rejection: its client-side context window can be larger than the served
+// model's, so the gateway trims the oldest history from that specific request
+// until it fits. An ordinary request still gets the 400.
+func (s *Server) checkContextWindow(ctx context.Context, modelID string, genReq *engine.GenerateRequest, streaming bool) error {
+	condense := isRooCondenseRequest(genReq.Messages)
 	var (
 		tokens, window int
 		ok             bool
 	)
-	if streaming {
-		tokens, window, ok = s.mgr.TryPromptTokens(modelID, genReq)
+	if streaming && !condense {
+		tokens, window, ok = s.mgr.TryPromptTokens(modelID, *genReq)
 		if !ok {
 			return nil
 		}
 	} else {
+		// A condense request must be counted even when cold/busy so its
+		// history can be trimmed before the engine sees it. PromptTokens only
+		// loads the model; generation will do that anyway.
 		var err error
-		tokens, window, err = s.mgr.PromptTokens(ctx, modelID, genReq)
+		tokens, window, err = s.mgr.PromptTokens(ctx, modelID, *genReq)
 		if err != nil {
 			return nil
 		}
 	}
 	if window > 0 && tokens > window {
+		if condense {
+			trimmed, newTokens, dropped, fits := s.fitRooCondenseToWindow(ctx, modelID, *genReq, tokens)
+			if fits {
+				*genReq = trimmed
+				s.log.Warn("Roo Code condense request truncated to fit context window",
+					"model", modelID, "original_tokens", tokens, "prompt_tokens", newTokens,
+					"window", window, "messages_dropped", dropped)
+				return nil
+			}
+		}
 		return fmt.Errorf("%w: prompt is too long: %d tokens > %d maximum", engine.ErrContextLength, tokens, window)
 	}
 	return nil

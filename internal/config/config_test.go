@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -845,5 +846,74 @@ func TestExistingConfigWithoutPreloadKeysValidates(t *testing.T) {
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate() = %v, want nil for a pre-preload config", err)
+	}
+}
+
+// TestDefaultMaxSeqLenIs256K pins the production context-window default. The
+// gateway used to default to 8192, which made every Roo Code condense request
+// larger than a normal conversation fail with context_length_exceeded.
+func TestDefaultMaxSeqLenIs256K(t *testing.T) {
+	if got := Default().MaxSeqLen; got != 262144 {
+		t.Fatalf("Default().MaxSeqLen = %d, want 262144 (256K)", got)
+	}
+}
+
+// TestBuiltinModelsIncludeBenchmarkedModels pins the model registry to the
+// checkpoints benchmarked in ../tinycoder-inference. The documented
+// benchmark maxima (Ornith-1.5-9B and Ternary-Bonsai-2-27B) stay below the
+// 256K fallback; every other benchmarked row inherits 256K.
+func TestBuiltinModelsIncludeBenchmarkedModels(t *testing.T) {
+	want := map[string]int{
+		"qwen3.6-35b-a3b":              262144,
+		"qwen3.8-27b":                  262144,
+		"qwen2.5-coder-1.5b":           262144,
+		"qwen2.5-coder-1.5b-iq3-xxs":   262144,
+		"qwen3.5-4b":                   262144,
+		"qwen2.5-coder-7b":             262144,
+		"qwen2.5-coder-7b-iq2-s":       262144,
+		"gemma4-26b-a4b":               262144,
+		"exlv3":                        12288,
+		"bonsai-2-27b":                 64256,
+		"bonsai-2-27b-ptq1-0":          64256,
+		"ornith-1.5-9b":                196352,
+		"ornith-1.5-35b-a3b":           262144,
+		"inkling-2-mini":               262144,
+		"gigachat3.1-10b-a1.8b-q6-k":   262144,
+		"gigachat3.1-10b-a1.8b-q4-k-m": 262144,
+		"nemotron-3.5-bolt-e4b":        262144,
+		"qwen4-35b-a3b":                262144,
+		"glm-5.3-flash":                262144,
+		"qwen2.5-0.5b":                 262144,
+	}
+
+	got := map[string]int{}
+	for _, m := range Default().Models {
+		got[m.ID] = m.ContextLength
+	}
+	for id, context := range want {
+		contextLength, ok := got[id]
+		if !ok {
+			t.Errorf("built-in registry is missing benchmarked model %q", id)
+			continue
+		}
+		if contextLength != context {
+			t.Errorf("model %q context_length = %d, want %d", id, contextLength, context)
+		}
+	}
+}
+
+// TestExampleConfigMatchesBuiltinRegistry keeps the seed config the deploy
+// script installs in sync with the built-in registry and its 256K default.
+func TestExampleConfigMatchesBuiltinRegistry(t *testing.T) {
+	cfg, err := Load("../../config.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := Default()
+	if cfg.MaxSeqLen != def.MaxSeqLen {
+		t.Fatalf("example max_seq_len = %d, want the built-in default %d", cfg.MaxSeqLen, def.MaxSeqLen)
+	}
+	if !reflect.DeepEqual(cfg.Models, def.Models) {
+		t.Fatalf("example models differ from the built-in registry\nexample: %+v\nbuiltin: %+v", cfg.Models, def.Models)
 	}
 }

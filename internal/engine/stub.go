@@ -28,7 +28,7 @@ func (s *Stub) Load(ctx context.Context, opts LoadOptions) error {
 	s.loaded = true
 	seq := opts.MaxSeqLen
 	if seq == 0 {
-		seq = 8192
+		seq = 262144
 	}
 	s.info = ModelInfo{
 		ID:            s.modelID,

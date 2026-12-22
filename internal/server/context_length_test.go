@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -36,6 +37,10 @@ type windowEngine struct {
 	zeroInfo bool
 	// genErr, when non-nil, is returned from Generate (after load).
 	genErr error
+
+	// lastMu guards lastReq, the request the most recent Generate call received.
+	lastMu  sync.Mutex
+	lastReq engine.GenerateRequest
 }
 
 func (e *windowEngine) Info() engine.ModelInfo {
@@ -63,10 +68,20 @@ func (e *windowEngine) CountPromptTokens(req engine.GenerateRequest) (int, error
 
 func (e *windowEngine) Generate(ctx context.Context, req engine.GenerateRequest, onToken engine.TokenFunc) (engine.Usage, error) {
 	e.generateCalls.Add(1)
+	e.lastMu.Lock()
+	e.lastReq = req
+	e.lastMu.Unlock()
 	if e.genErr != nil {
 		return engine.Usage{}, e.genErr
 	}
 	return e.Stub.Generate(ctx, req, onToken)
+}
+
+// lastRequest returns the request the most recent Generate call received.
+func (e *windowEngine) lastRequest() engine.GenerateRequest {
+	e.lastMu.Lock()
+	defer e.lastMu.Unlock()
+	return e.lastReq
 }
 
 // newContextLengthServer builds a server whose "alpha" model has the given
