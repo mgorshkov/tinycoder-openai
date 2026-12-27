@@ -5,8 +5,8 @@ An **OpenAI- and Anthropic-compatible HTTP gateway** for the
 It lets users point any OpenAI-style or Anthropic-style client at the public URL
 `https://api.tinycoder.dev/v1`, pick a model from the registry
 (`GET /v1/models`), and run chat, text, Responses or Messages completions — all
-served by the same high-performance C++/CUDA GGUF engine the TinyCoder VS Code
-extension uses locally.
+served by the same high-performance C++/CUDA inference engine the TinyCoder VS
+Code extension uses locally.
 
 ```
 ┌────────────────────────┐  OpenAI + Anthropic APIs   ┌────────────────────────┐    C ABI    ┌────────────────────────┐
@@ -127,7 +127,7 @@ to read the manifest; destination directories are created as needed.
 - **Tool calling** (OpenAI `tools` / `tool_choice` / `tool_calls`), including
   streamed tool-call deltas and `finish_reason: "tool_calls"`, so agentic
   clients such as Roo Code can drive function calls.
-- **Chat templates** rendered inside the engine with the model's own GGUF
+- **Chat templates** rendered inside the engine with the model's own chat
   template — the Go layer only forwards `messages`.
 - **Lazy loading with LRU idle eviction**: models are loaded on first use and
   unloaded after an idle timeout; resident models are capped by
@@ -185,7 +185,15 @@ Other requests keep the `400` above. The default window is **262,144 tokens
 (256K)**; `max_seq_len` and per-model `context_length` override it, and the
 built-in registry covers the checkpoints benchmarked in
 `../tinycoder-inference` (including the Ornith, Bonsai, GigaChat, Nemotron,
-Inkling, Qwen4, GLM, and Qwen2.5/Qwen3.5 variants).
+Inkling, Qwen4, GLM, Muse-Glimmer, and Qwen2.5/Qwen3.5 variants). Both
+Muse-Glimmer formats are registered: the official Q4_K GGUF
+(`muse-glimmer-1.5-30b`) and Meta's packed INT4 folder
+(`muse-glimmer-1.5-30b-packed`, requantized to Q4_K at load). Their registry
+entries request the default 256K window; the engine's Muse auto window is 2,048
+tokens, and an explicit request above 2,048 activates its two-card split (up to
+1M). With `dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` beside the GGUF, the
+DFlash-2 drafter is auto-selected; `TINYCODER_SPEC_DRAFTER=ngram` reproduces
+the faster published base row.
 
 ### Health and readiness
 
@@ -342,7 +350,7 @@ Precedence: **flags > environment > JSON file > built-in defaults**.
 |------|-----|---------|-------------|
 | `--config` | `TINYCODER_CONFIG` | — | JSON config path |
 | `--listen` | `TINYCODER_LISTEN` | `:8080` | Listen address |
-| `--models-dir` | `TINYCODER_MODELS_DIR` | `/data/models` | GGUF root |
+| `--models-dir` | `TINYCODER_MODELS_DIR` | `/data/models` | Model root |
 | `--log-level` | `TINYCODER_LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `--model` | — | — | Serve exactly this model, replacing the config `models` registry |
 | `--model-id` | — | slugified base name of the file without a `.gguf` extension | Served id for `--model` |
@@ -491,16 +499,18 @@ keys are configured the endpoints are open (intended only for local use);
 
 See [`config.example.json`](config.example.json) for the full schema and the
 editable model registry. Registry entries map a public `id` to a `file`
-(relative to `models_dir`, or absolute) that is either a GGUF file or an EXL3
-checkpoint directory (HF `safetensors` + `config.json` + `tokenizer.json`, e.g.
-`qwen/qwen3.8-27b/qwen3.8-27B-exl3-1.60bpw`); the engine auto-detects the format.
+(relative to `models_dir`, or absolute) that is a GGUF file, an EXL3 checkpoint
+directory (HF `safetensors` + `config.json` + `tokenizer.json`, e.g.
+`qwen/qwen3.8-27b/qwen3.8-27B-exl3-1.60bpw`), or a Muse-Glimmer packed INT4
+directory (e.g. `muse-glimmer/Muse-Glimmer-1.5-30B-INT4`); the engine
+auto-detects the format.
 
 The config file is the **authoritative** model registry: `GET /v1/models`
 advertises only the models declared under `"models"`, and no other model id is
 accepted by the generation endpoints. Models present under `models_dir` but not
-listed in `"models"` are never served, so experimental or unsupported GGUFs
-(e.g. ones that OOM the GPU at load) cannot leak into the API. To publish a
-model, add an entry to `"models"`.
+listed in `"models"` are never served, so experimental or unsupported
+checkpoints (e.g. ones that OOM the GPU at load) cannot leak into the API. To
+publish a model, add an entry to `"models"`.
 
 `scan_models_dir` / `TINYCODER_SCAN_MODELS_DIR` only control
 [`Config.DiscoverModels`](internal/config/config.go:263), a helper for tooling

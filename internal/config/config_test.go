@@ -859,9 +859,11 @@ func TestDefaultMaxSeqLenIs256K(t *testing.T) {
 }
 
 // TestBuiltinModelsIncludeBenchmarkedModels pins the model registry to the
-// checkpoints benchmarked in ../tinycoder-inference. The documented
-// benchmark maxima (Ornith-1.5-9B and Ternary-Bonsai-2-27B) stay below the
-// 256K fallback; every other benchmarked row inherits 256K.
+// checkpoints benchmarked in ../tinycoder-inference. Documented lower benchmark
+// maxima (Ornith-1.5-9B and Ternary-Bonsai-2-27B) are kept; the other entries,
+// including both Muse-Glimmer formats, use the 256K gateway default (Muse's
+// engine auto window is 2,048; an explicit request above that activates its
+// two-card split and can grant up to 1M).
 func TestBuiltinModelsIncludeBenchmarkedModels(t *testing.T) {
 	want := map[string]int{
 		"qwen3.6-35b-a3b":              262144,
@@ -884,6 +886,8 @@ func TestBuiltinModelsIncludeBenchmarkedModels(t *testing.T) {
 		"qwen4-35b-a3b":                262144,
 		"glm-5.3-flash":                262144,
 		"qwen2.5-0.5b":                 262144,
+		"muse-glimmer-1.5-30b":         262144,
+		"muse-glimmer-1.5-30b-packed":  262144,
 	}
 
 	got := map[string]int{}

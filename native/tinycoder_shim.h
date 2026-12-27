@@ -25,7 +25,8 @@ typedef void *tc_engine_t;
  * The handle must be released with tc_engine_unload. */
 tc_engine_t tc_engine_new(void);
 
-/* Load a GGUF model. nThreads<=0 means auto; maxSeqLen<=0 means model default.
+/* Load a model (GGUF file, EXL3 checkpoint directory, or Muse-Glimmer packed
+ * INT4 directory). nThreads<=0 means auto; maxSeqLen<=0 means model default.
  * Returns 0 on success, non-zero on failure (see tc_last_error). */
 int tc_engine_load(tc_engine_t engine, const char *model_path, int n_threads,
                    int max_seq_len);

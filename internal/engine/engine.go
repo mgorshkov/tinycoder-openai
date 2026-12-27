@@ -1,5 +1,5 @@
 // Package engine defines the backend-agnostic contract used by the
-// tinycoder-openai server to run GGUF inference.
+// tinycoder-openai server to run model inference.
 //
 // The OpenAPI HTTP layer never talks to C++ directly: it depends only on the
 // Engine interface below. The real implementation lives in
@@ -143,8 +143,8 @@ type Capabilities struct {
 // are not required to be goroutine-safe: the load manager guarantees a single
 // caller per loaded model at a time.
 type Engine interface {
-	// Load loads the GGUF model at opts.ModelPath. It must be idempotent-safe
-	// for a fresh instance and return a descriptive error on failure.
+	// Load loads the model at opts.ModelPath. It must be idempotent-safe for a
+	// fresh instance and return a descriptive error on failure.
 	Load(ctx context.Context, opts LoadOptions) error
 	// Unload releases the model and all associated memory.
 	Unload() error

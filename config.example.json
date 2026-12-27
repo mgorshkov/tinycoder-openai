@@ -202,6 +202,24 @@
       "quantization": "Q2_K",
       "context_length": 262144,
       "description": "Smallest fast Qwen2.5 benchmark model."
+    },
+    {
+      "id": "muse-glimmer-1.5-30b",
+      "name": "Muse-Glimmer-1.5-30B",
+      "file": "muse-glimmer/Muse-Glimmer-1.5-30B-INT4-GGUF/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+      "architecture": "muse-glimmer",
+      "quantization": "INT4-Q4_K",
+      "context_length": 262144,
+      "description": "30B dense local/global-attention model with gated attention (official Q4_K GGUF; the 256K window uses the engine's two-card split)."
+    },
+    {
+      "id": "muse-glimmer-1.5-30b-packed",
+      "name": "Muse-Glimmer-1.5-30B Packed INT4",
+      "file": "muse-glimmer/Muse-Glimmer-1.5-30B-INT4",
+      "architecture": "muse-glimmer",
+      "quantization": "fractional_q4",
+      "context_length": 262144,
+      "description": "Same 30B model loaded from Meta's packed INT4 folder (requantized to Q4_K at load; slower than the Q4_K GGUF)."
     }
   ]
 }

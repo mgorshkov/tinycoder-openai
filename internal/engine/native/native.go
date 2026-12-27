@@ -55,7 +55,7 @@ func lastError() string {
 	return C.GoString(C.tc_last_error())
 }
 
-// Load loads the GGUF model through the shim.
+// Load loads the model through the shim.
 func (e *Engine) Load(ctx context.Context, opts engine.LoadOptions) error {
 	if e.handle == nil {
 		e.handle = C.tc_engine_new()

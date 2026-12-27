@@ -15,8 +15,9 @@ import (
 )
 
 // RegistryModel describes one model exposed by /v1/models. File is the model
-// path relative to ModelsDir (or absolute): either a GGUF file or an EXL3
-// checkpoint directory. The engine auto-detects the format.
+// path relative to ModelsDir (or absolute): a GGUF file, an EXL3 checkpoint
+// directory, or a Muse-Glimmer packed INT4 directory. The engine auto-detects
+// the format.
 type RegistryModel struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
@@ -292,6 +293,24 @@ func builtinModels() []RegistryModel {
 			Quantization:  "Q2_K",
 			ContextLength: 262144,
 			Description:   "Smallest fast Qwen2.5 benchmark model.",
+		},
+		{
+			ID:            "muse-glimmer-1.5-30b",
+			Name:          "Muse-Glimmer-1.5-30B",
+			File:          "muse-glimmer/Muse-Glimmer-1.5-30B-INT4-GGUF/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+			Architecture:  "muse-glimmer",
+			Quantization:  "INT4-Q4_K",
+			ContextLength: 262144,
+			Description:   "30B dense local/global-attention model with gated attention (official Q4_K GGUF; the 256K window uses the engine's two-card split).",
+		},
+		{
+			ID:            "muse-glimmer-1.5-30b-packed",
+			Name:          "Muse-Glimmer-1.5-30B Packed INT4",
+			File:          "muse-glimmer/Muse-Glimmer-1.5-30B-INT4",
+			Architecture:  "muse-glimmer",
+			Quantization:  "fractional_q4",
+			ContextLength: 262144,
+			Description:   "Same 30B model loaded from Meta's packed INT4 folder (requantized to Q4_K at load; slower than the Q4_K GGUF).",
 		},
 	}
 }
@@ -659,7 +678,7 @@ func modelFileStem(base string) string {
 	return base
 }
 
-// ResolveModelPath returns the absolute GGUF path for a registry entry. A file
+// ResolveModelPath returns the absolute model path for a registry entry. A file
 // field that is already absolute is returned as-is; otherwise it is joined to
 // ModelsDir.
 func (c Config) ResolveModelPath(m RegistryModel) string {
