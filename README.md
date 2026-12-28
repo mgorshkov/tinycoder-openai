@@ -43,7 +43,10 @@ go build -tags tinycoder_stub -o build/bin/tinycoder-openai ./cmd/tinycoder-open
 make test
 ```
 
-The native build configures CMake (fetching `tinycoder-inference`, then its
+The native build removes `build/native` first for a from-scratch build
+(default, matching `tinycoder-inference`). Pass `--no-clean` / `--incremental`
+or set `TINYCODER_CLEAN=0` to reuse the tree and skip re-fetching dependencies.
+It then configures CMake (fetching `tinycoder-inference`, then its
 `np`/`cmake` dependencies, on the first run), produces
 `build/native/libtinycoder_bridge.so`, then compiles the Go binary with
 `CGO_ENABLED=1` (no build tag). The cgo directive bakes in an rpath to
