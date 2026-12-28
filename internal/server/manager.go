@@ -503,12 +503,13 @@ func (m *Manager) Generate(ctx context.Context, id string, req engine.GenerateRe
 			prevProgress()
 		}
 	}
+	prevOnToken := onToken
 	wrapped := func(t engine.Token) bool {
 		last.Store(time.Now().UnixNano())
-		if onToken == nil {
+		if prevOnToken == nil {
 			return true
 		}
-		return onToken(t)
+		return prevOnToken(t)
 	}
 	onToken = wrapped
 	ctx, cancel := context.WithCancel(ctx)

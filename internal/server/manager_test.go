@@ -69,6 +69,52 @@ func (e *hungEngine) Generate(ctx context.Context, req engine.GenerateRequest, o
 	return engine.Usage{}, engine.ErrContextCanceled
 }
 
+// tokenEngine emits a fixed token sequence, which the watchdog wrapper must
+// forward to the caller unchanged.
+type tokenEngine struct {
+	*engine.Stub
+	tokens []engine.Token
+}
+
+func (e *tokenEngine) Generate(ctx context.Context, req engine.GenerateRequest, onToken engine.TokenFunc) (engine.Usage, error) {
+	for _, tok := range e.tokens {
+		if onToken != nil && !onToken(tok) {
+			break
+		}
+	}
+	return engine.Usage{CompletionTokens: len(e.tokens)}, nil
+}
+
+// The watchdog wrapper replaces onToken to refresh its clock. It must chain to
+// the caller's original callback once per emitted token, not to itself: a
+// self-reference makes the first token recurse until the Go stack overflows.
+func TestNoTokenWatchdogDeliversTokens(t *testing.T) {
+	mgr := newWatchdogManager(t, func(id string) engine.Engine {
+		return &tokenEngine{
+			Stub: engine.NewStub(id),
+			tokens: []engine.Token{
+				{ID: 1, Text: "one"},
+				{ID: 2, Text: "two"},
+			},
+		}
+	})
+	var got []engine.Token
+	_, err := mgr.Generate(context.Background(), "alpha", engine.GenerateRequest{
+		Prompt:         "hi",
+		MaxTokens:      8,
+		NoTokenTimeout: time.Second,
+	}, func(tok engine.Token) bool {
+		got = append(got, tok)
+		return true
+	})
+	if err != nil {
+		t.Fatalf("Generate returned %v, want nil", err)
+	}
+	if len(got) != 2 || got[0].ID != 1 || got[1].ID != 2 {
+		t.Fatalf("callback saw %+v, want tokens 1 then 2", got)
+	}
+}
+
 // A long prefill that emits no token but keeps reporting engine progress must
 // not trip the no-token watchdog: progress proves the engine is alive, even
 // though the request then runs for five times the inactivity window.
