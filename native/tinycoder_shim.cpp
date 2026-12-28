@@ -124,18 +124,26 @@ int tc_engine_load(tc_engine_t engine, const char *model_path, int n_threads,
         }
 
 #ifdef USE_CUDA
-        // Eager GPU offload: upload the (possibly partial) weights now so the
-        // first request does not pay a multi-second/multi-GB upload stall, and
-        // an offload that does not fit is reported at load time (falling back
-        // to CPU) instead of surfacing as a slow or failed first token.
+        // Eager GPU offload: upload the (possibly partial) dense-offload weights
+        // now so the first request does not pay a multi-second/multi-GB upload
+        // stall, and an offload that does not fit is reported at load time
+        // (falling back to CPU) instead of surfacing as a slow or failed first
+        // token. Dedicated resident engines (Inkling, Muse-Glimmer) have no
+        // dense upload; they report ready here and build on the first forward.
         // TINYCODER_GPU_EAGER=0 disables the eager upload.
         const char *eager = std::getenv("TINYCODER_GPU_EAGER");
         if (eager == nullptr || eager[0] != '0') {
             std::string gerr;
             if (model->gpuUploadIfEnabled(&gerr)) {
-                std::cout << "[TinyCoder] GPU offload active: "
-                          << model->gpuNGpuLayers() << " layer(s) resident on device"
-                          << std::endl;
+                const uint32_t gpuLayers = model->gpuNGpuLayers();
+                if (gpuLayers > 0) {
+                    std::cout << "[TinyCoder] GPU offload active: " << gpuLayers
+                              << " layer(s) resident on device" << std::endl;
+                } else {
+                    std::cout << "[TinyCoder] GPU offload path ready (dedicated "
+                                 "resident engine; built on first forward)"
+                              << std::endl;
+                }
             } else if (!gerr.empty()) {
                 std::cout << "[TinyCoder] GPU offload inactive (CPU path): "
                           << gerr << std::endl;
