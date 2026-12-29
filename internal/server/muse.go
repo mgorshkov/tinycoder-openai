@@ -700,3 +700,78 @@ func (s *Server) isMuseModel(modelID string) bool {
 	}
 	return strings.HasPrefix(strings.ToLower(modelID), museArchitecture)
 }
+
+// museApproxCharsPerToken is the conservative character/token ratio used by
+// the soft prompt budget. The model's real tokenizer averages ~5 chars/token on
+// chat/tool JSON; using 4 trims a little more than necessary so the rendered
+// prompt stays comfortably inside the requested budget.
+const museApproxCharsPerToken = 4
+
+// renderMuseChatBounded renders a Muse chat prompt, optionally dropping the
+// oldest complete turns until the approximate token budget fits. It always
+// keeps the leading system prompt, the tool declarations, and the latest turn
+// (including the assistant tool-call message that precedes a trailing tool
+// result). The returned trimmed slice is the message list that was rendered.
+func renderMuseChatBounded(messages []chatMessage, tools []toolDefinition, forced string, required bool, now time.Time, budgetTokens int) (string, []chatMessage, int, int) {
+	full := renderMuseChat(messages, tools, forced, required, now)
+	originalChars := len(full)
+	if budgetTokens <= 0 || len(messages) == 0 {
+		return full, messages, 0, originalChars
+	}
+	budgetChars := budgetTokens * museApproxCharsPerToken
+	if originalChars <= budgetChars {
+		return full, messages, 0, originalChars
+	}
+
+	firstKept := 0
+	if messages[0].Role == "system" || messages[0].Role == "developer" {
+		firstKept = 1
+	}
+	// Never drop into the latest turn. When it ends in tool result(s), keep the
+	// assistant tool-call message that introduced them so the template can
+	// render a valid tool call/result pair.
+	minStart := len(messages) - 1
+	if messages[len(messages)-1].Role == "tool" {
+		i := len(messages) - 1
+		for i > firstKept && messages[i-1].Role == "tool" {
+			i--
+		}
+		if i > firstKept && messages[i-1].Role == "assistant" && len(messages[i-1].ToolCalls) > 0 {
+			i--
+		}
+		minStart = i
+	}
+	if minStart < firstKept {
+		minStart = firstKept
+	}
+
+	start := firstKept
+	dropped := 0
+	for start < minStart {
+		start++
+		dropped++
+		// Dropping an assistant tool-call message orphans any tool result that
+		// immediately follows it; drop those too until the next message starts a
+		// fresh turn.
+		for start < minStart && messages[start].Role == "tool" {
+			start++
+			dropped++
+		}
+		candidate := make([]chatMessage, 0, len(messages)-start+firstKept)
+		if firstKept == 1 {
+			candidate = append(candidate, messages[0])
+		}
+		candidate = append(candidate, messages[start:]...)
+		rendered := renderMuseChat(candidate, tools, forced, required, now)
+		if len(rendered) <= budgetChars {
+			return rendered, candidate, dropped, originalChars
+		}
+	}
+
+	candidate := make([]chatMessage, 0, len(messages)-start+firstKept)
+	if firstKept == 1 {
+		candidate = append(candidate, messages[0])
+	}
+	candidate = append(candidate, messages[start:]...)
+	return renderMuseChat(candidate, tools, forced, required, now), candidate, dropped, originalChars
+}

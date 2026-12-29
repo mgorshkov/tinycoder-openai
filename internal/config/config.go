@@ -34,20 +34,26 @@ type RegistryModel struct {
 
 // Config is the fully resolved server configuration.
 type Config struct {
-	Listen            string   `json:"listen"`
-	PublicURL         string   `json:"public_url"`
-	APIKeys           []string `json:"api_keys"`
-	ToolCalling       bool     `json:"tool_calling"`
-	AllowedOrigins    []string `json:"allowed_origins"`
-	ModelsDir         string   `json:"models_dir"`
-	ScanModelsDir     bool     `json:"scan_models_dir"`
-	MaxLoadedModels   int      `json:"max_loaded_models"`
-	IdleTimeoutSec    int      `json:"idle_timeout_sec"`
-	NThreads          int      `json:"n_threads"`
-	MaxSeqLen         int      `json:"max_seq_len"`
-	DefaultMaxTokens  int      `json:"default_max_tokens"`
-	MaxPromptTokens   int      `json:"max_prompt_tokens"`
-	RequestTimeoutSec int      `json:"request_timeout_sec"`
+	Listen           string   `json:"listen"`
+	PublicURL        string   `json:"public_url"`
+	APIKeys          []string `json:"api_keys"`
+	ToolCalling      bool     `json:"tool_calling"`
+	AllowedOrigins   []string `json:"allowed_origins"`
+	ModelsDir        string   `json:"models_dir"`
+	ScanModelsDir    bool     `json:"scan_models_dir"`
+	MaxLoadedModels  int      `json:"max_loaded_models"`
+	IdleTimeoutSec   int      `json:"idle_timeout_sec"`
+	NThreads         int      `json:"n_threads"`
+	MaxSeqLen        int      `json:"max_seq_len"`
+	DefaultMaxTokens int      `json:"default_max_tokens"`
+	MaxPromptTokens  int      `json:"max_prompt_tokens"`
+	// MusePromptTokenBudget bounds the approximate prompt size of a Muse-Glimmer
+	// chat request. When a long conversation would exceed it, the gateway drops
+	// the oldest turns (system prompt, tools and the latest turn are kept) so
+	// prefill finishes inside typical client stream-idle windows. The estimate
+	// is approximate (4 characters per token); 0 disables history trimming.
+	MusePromptTokenBudget int `json:"muse_prompt_token_budget"`
+	RequestTimeoutSec     int `json:"request_timeout_sec"`
 	// NoTokenTimeoutSec aborts a generation when neither a token nor an engine
 	// prefill-progress event arrives for this many seconds; 0 disables the guard
 	// (the default), and request_timeout_sec / hard_timeout_sec remain the
@@ -86,16 +92,17 @@ func Default() Config {
 		// directory scanning is opt-in (TINYCODER_SCAN_MODELS_DIR / DiscoverModels)
 		// for tooling that wants to enumerate on-disk GGUFs; it is never merged
 		// into the served registry.
-		ScanModelsDir:     false,
-		MaxLoadedModels:   1,
-		IdleTimeoutSec:    900,
-		NThreads:          0,
-		MaxSeqLen:         262144,
-		DefaultMaxTokens:  2048,
-		MaxPromptTokens:   32768,
-		RequestTimeoutSec: 600,
-		NoTokenTimeoutSec: 0,
-		HardTimeoutSec:    660,
+		ScanModelsDir:         false,
+		MaxLoadedModels:       1,
+		IdleTimeoutSec:        900,
+		NThreads:              0,
+		MaxSeqLen:             262144,
+		DefaultMaxTokens:      2048,
+		MaxPromptTokens:       32768,
+		MusePromptTokenBudget: 32768,
+		RequestTimeoutSec:     600,
+		NoTokenTimeoutSec:     0,
+		HardTimeoutSec:        660,
 		// 0 means "one slot per registered model", resolved in Validate. The
 		// engine runs one request at a time, so this bounds how many requests may
 		// wait for a model, not how many run; set it explicitly to change the
@@ -479,6 +486,9 @@ func (c *Config) ApplyEnv() error {
 	if err := envInt("TINYCODER_MAX_PROMPT_TOKENS", &c.MaxPromptTokens); err != nil {
 		return err
 	}
+	if err := envInt("TINYCODER_MUSE_PROMPT_TOKEN_BUDGET", &c.MusePromptTokenBudget); err != nil {
+		return err
+	}
 	if err := envInt("TINYCODER_REQUEST_TIMEOUT_SEC", &c.RequestTimeoutSec); err != nil {
 		return err
 	}
@@ -545,6 +555,9 @@ func (c *Config) Validate() error {
 	}
 	if c.PreloadTimeoutSec < 0 {
 		return fmt.Errorf("preload_timeout_sec must be >= 0")
+	}
+	if c.MusePromptTokenBudget < 0 {
+		return fmt.Errorf("muse_prompt_token_budget must be >= 0")
 	}
 	for _, id := range c.PreloadModels {
 		if !seen[id] {

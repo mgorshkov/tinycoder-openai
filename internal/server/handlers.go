@@ -169,7 +169,21 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 		// The engine's generic Muse framing has no tool definitions and uses a
 		// single assistant->user channel for history. Render the model's real
 		// template here and let the engine tokenize the resulting raw prompt.
-		genReq.Prompt = renderMuseChat(req.Chat, museTools, museForced, museRequired, time.Now())
+		// A long harness history is trimmed to the configured prompt budget so
+		// prefill completes inside typical client stream-idle windows.
+		now := time.Now()
+		prompt, kept, dropped, originalChars := renderMuseChatBounded(
+			req.Chat, museTools, museForced, museRequired, now, s.cfg.MusePromptTokenBudget)
+		if dropped > 0 {
+			s.log.Warn("trimmed Muse chat history to prompt budget",
+				"model", modelID,
+				"dropped_messages", dropped,
+				"kept_messages", len(kept),
+				"original_prompt_chars", originalChars,
+				"final_prompt_chars", len(prompt),
+				"budget_tokens", s.cfg.MusePromptTokenBudget)
+		}
+		genReq.Prompt = prompt
 		genReq.Messages = nil
 	}
 

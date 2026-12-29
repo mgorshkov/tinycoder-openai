@@ -921,3 +921,31 @@ func TestExampleConfigMatchesBuiltinRegistry(t *testing.T) {
 		t.Fatalf("example models differ from the built-in registry\nexample: %+v\nbuiltin: %+v", cfg.Models, def.Models)
 	}
 }
+
+func TestMusePromptBudgetDefaultAndOverlay(t *testing.T) {
+	if got := Default().MusePromptTokenBudget; got != 32768 {
+		t.Fatalf("default muse_prompt_token_budget = %d, want 32768", got)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.json")
+	if err := os.WriteFile(path, []byte(`{"listen":"127.0.0.1:9999"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MusePromptTokenBudget != 32768 {
+		t.Fatalf("absent key should keep the default, got %d", cfg.MusePromptTokenBudget)
+	}
+	if err := os.WriteFile(path, []byte(`{"muse_prompt_token_budget":0}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MusePromptTokenBudget != 0 {
+		t.Fatalf("explicit 0 should disable trimming, got %d", cfg.MusePromptTokenBudget)
+	}
+}

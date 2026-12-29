@@ -65,6 +65,11 @@ func (e *museFixedEngine) emittedCount() int {
 
 func newMuseTestServer(t *testing.T, tokens []string) (*httptest.Server, *museFixedEngine) {
 	t.Helper()
+	return newMuseTestServerWithConfig(t, tokens, nil)
+}
+
+func newMuseTestServerWithConfig(t *testing.T, tokens []string, mutate func(*config.Config)) (*httptest.Server, *museFixedEngine) {
+	t.Helper()
 	cfg := testConfig()
 	cfg.Models = []config.RegistryModel{{
 		ID:            "muse",
@@ -74,6 +79,9 @@ func newMuseTestServer(t *testing.T, tokens []string) (*httptest.Server, *museFi
 		ContextLength: 8192,
 	}}
 	cfg.MaxConcurrent = 1
+	if mutate != nil {
+		mutate(&cfg)
+	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	var eng *museFixedEngine
 	mgr := NewManager(cfg, func(id string) engine.Engine {
@@ -372,5 +380,132 @@ func TestMuseStopsAfterToolCallBeforeTrailingChannel(t *testing.T) {
 	}
 	if len(out.Choices[0].Message.ToolCalls) != 1 {
 		t.Fatalf("tool_calls = %+v", out.Choices[0].Message.ToolCalls)
+	}
+}
+
+func TestMusePromptBudgetTrimsOldestTurns(t *testing.T) {
+	msgs := []chatMessage{{Role: "system", Content: messageContent{text: "You are Roo"}}}
+	long := strings.Repeat("history ", 60)
+	for i := 0; i < 16; i++ {
+		msgs = append(msgs,
+			chatMessage{Role: "user", Content: messageContent{text: long}},
+			chatMessage{Role: "assistant", Content: messageContent{text: long}},
+		)
+	}
+	msgs = append(msgs, chatMessage{Role: "user", Content: messageContent{text: "latest test"}})
+	tools := []toolDefinition{{
+		Type: "function",
+		Function: functionDefinition{
+			Name:        "bash",
+			Description: "Run a command.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"}}}`),
+		},
+	}}
+	now := time.Date(2026, 12, 29, 17, 0, 0, 0, time.UTC)
+	full := renderMuseChat(msgs, tools, "", false, now)
+	prompt, kept, dropped, originalChars := renderMuseChatBounded(msgs, tools, "", false, now, 2000)
+	if dropped == 0 {
+		t.Fatalf("expected history to be trimmed, dropped=%d", dropped)
+	}
+	if originalChars != len(full) {
+		t.Fatalf("originalChars = %d, want %d", originalChars, len(full))
+	}
+	if len(prompt) > 2000*museApproxCharsPerToken {
+		t.Fatalf("trimmed prompt is still %d chars (budget %d)", len(prompt), 2000*museApproxCharsPerToken)
+	}
+	if len(kept) < 2 || kept[0].Role != "system" {
+		t.Fatalf("system prompt was not preserved: %+v", kept)
+	}
+	if last := kept[len(kept)-1]; last.Role != "user" || last.Content.text != "latest test" {
+		t.Fatalf("latest turn was not preserved: %+v", last)
+	}
+	if !strings.Contains(prompt, `"name": "bash"`) || !strings.Contains(prompt, "latest test") {
+		t.Fatalf("trimmed prompt lost tools or latest turn:\n%s", prompt)
+	}
+	if kept[1].Role == "tool" {
+		t.Fatalf("trimmed history starts with an orphan tool result: %+v", kept)
+	}
+
+	// A zero budget disables trimming.
+	unbounded, same, noDrop, _ := renderMuseChatBounded(msgs, tools, "", false, now, 0)
+	if noDrop != 0 || len(same) != len(msgs) || unbounded != full {
+		t.Fatalf("budget 0 should keep the full history")
+	}
+}
+
+func TestMusePromptBudgetKeepsLatestToolCallGroup(t *testing.T) {
+	msgs := []chatMessage{{Role: "system", Content: messageContent{text: "You are Roo"}}}
+	long := strings.Repeat("x", 2000)
+	msgs = append(msgs,
+		chatMessage{Role: "user", Content: messageContent{text: long}},
+		chatMessage{Role: "assistant", Content: messageContent{text: long}},
+		chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+			ID:       "call_1",
+			Type:     "function",
+			Function: functionCall{Name: "bash", Arguments: `{"command":"ls"}`},
+		}}},
+		chatMessage{Role: "tool", ToolCallID: "call_1", Name: "bash", Content: messageContent{text: "a.txt"}},
+	)
+	now := time.Date(2026, 12, 29, 17, 0, 0, 0, time.UTC)
+	_, kept, dropped, _ := renderMuseChatBounded(msgs, nil, "", false, now, 300)
+	if dropped == 0 {
+		t.Fatal("expected old turn to be dropped")
+	}
+	foundCall, foundResult := false, false
+	for _, m := range kept {
+		if m.Role == "assistant" && len(m.ToolCalls) > 0 {
+			foundCall = true
+		}
+		if m.Role == "tool" && m.ToolCallID == "call_1" {
+			foundResult = true
+		}
+	}
+	if !foundCall || !foundResult {
+		t.Fatalf("latest tool-call group was not preserved: %+v", kept)
+	}
+	if kept[1].Role == "tool" {
+		t.Fatalf("orphan tool result at start of history: %+v", kept)
+	}
+}
+
+func TestMuseChatTrimsLongHistoryBeforeGeneration(t *testing.T) {
+	ts, eng := newMuseTestServerWithConfig(t, []string{" to=user<|message|>ok<|eot|>"}, func(c *config.Config) {
+		c.MusePromptTokenBudget = 2000
+	})
+	msgs := []map[string]any{{"role": "system", "content": "You are Roo"}}
+	long := strings.Repeat("history ", 100)
+	for i := 0; i < 40; i++ {
+		msgs = append(msgs,
+			map[string]any{"role": "user", "content": long},
+			map[string]any{"role": "assistant", "content": long},
+		)
+	}
+	msgs = append(msgs, map[string]any{"role": "user", "content": "test"})
+	body, err := json.Marshal(map[string]any{
+		"model":    "muse",
+		"messages": msgs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := postJSON(t, ts.URL+"/v1/chat/completions", string(body))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+	}
+	var out chatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Choices[0].Message.Content.text != "ok" {
+		t.Fatalf("content = %q", out.Choices[0].Message.Content.text)
+	}
+	req := eng.lastRequest()
+	if len(req.Prompt) > 2000*museApproxCharsPerToken {
+		t.Fatalf("engine received untrimmed prompt: %d chars", len(req.Prompt))
+	}
+	if !strings.Contains(req.Prompt, "test") {
+		t.Fatalf("trimmed prompt lost the latest user turn")
 	}
 }
