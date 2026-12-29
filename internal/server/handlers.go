@@ -567,9 +567,9 @@ func (s *Server) streamChat(w http.ResponseWriter, ctx context.Context, modelID 
 	})
 
 	var (
-		acc      strings.Builder
-		emitted  int
-		callSeen bool
+		acc          strings.Builder
+		emitted      int
+		emittedCalls int
 	)
 	usage, genErr := s.runStream(ctx, modelID, req, func(text string) {
 		acc.WriteString(text)
@@ -582,9 +582,11 @@ func (s *Server) streamChat(w http.ResponseWriter, ctx context.Context, modelID 
 		}
 		full := acc.String()
 		calls, consumed := parseToolCallsAt(full, true)
-		if len(calls) > 0 {
-			emitToolCallDeltas(sw, id, modelID, calls)
-			callSeen = true
+		if len(calls) > emittedCalls {
+			// The accumulated text still contains earlier complete calls. Emit
+			// only the new suffix so each call reaches the client exactly once.
+			emitToolCallDeltasFrom(sw, id, modelID, calls, emittedCalls)
+			emittedCalls = len(calls)
 		}
 		end := emitted
 		if consumed > 0 {
@@ -624,10 +626,11 @@ func (s *Server) streamChat(w http.ResponseWriter, ctx context.Context, modelID 
 
 	finish := "stop"
 	if parseTools {
-		if calls, _ := parseToolCallsAt(acc.String(), false); len(calls) > 0 {
-			if !callSeen {
-				emitToolCallDeltas(sw, id, modelID, calls)
-			}
+		if calls, _ := parseToolCallsAt(acc.String(), false); len(calls) > emittedCalls {
+			emitToolCallDeltasFrom(sw, id, modelID, calls, emittedCalls)
+			emittedCalls = len(calls)
+		}
+		if emittedCalls > 0 {
 			finish = "tool_calls"
 		} else {
 			// No tool call: flush any remaining prose held back by the parser.
@@ -724,11 +727,22 @@ func (s *Server) streamChatMuse(w http.ResponseWriter, ctx context.Context, mode
 // emitToolCallDeltas streams tool calls as delta fragments (one chunk per call,
 // carrying id, name and the full argument string).
 func emitToolCallDeltas(sw *sseWriter, id, modelID string, calls []toolCall) {
-	for i, c := range calls {
+	emitToolCallDeltasFrom(sw, id, modelID, calls, 0)
+}
+
+// emitToolCallDeltasFrom streams calls[start:] with stable OpenAI indexes. The
+// streaming parser keeps returning the whole accumulated call list, so start is
+// the number of calls already sent to the client.
+func emitToolCallDeltasFrom(sw *sseWriter, id, modelID string, calls []toolCall, start int) {
+	if start < 0 {
+		start = 0
+	}
+	for i, c := range calls[start:] {
+		index := start + i
 		sw.write(chatChunk{
 			ID: id, Object: "chat.completion.chunk", Created: nowUnix(), Model: modelID,
 			Choices: []chatChoiceDelta{{Index: 0, Delta: delta{ToolCalls: []toolCallDelta{{
-				Index:    i,
+				Index:    index,
 				ID:       c.ID,
 				Type:     "function",
 				Function: functionCall{Name: c.Function.Name, Arguments: c.Function.Arguments},

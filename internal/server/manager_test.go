@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -239,5 +241,102 @@ func TestNoTokenWatchdogDisabledWhenZero(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
 		t.Fatalf("Generate returned after %s, want the engine's 150ms", elapsed)
+	}
+}
+
+// loadGate coordinates two model loads so a test can observe whether they run
+// concurrently.
+type loadGate struct {
+	started   chan string
+	release   chan struct{}
+	releaseMu sync.Once
+	active    atomic.Int32
+	maxActive atomic.Int32
+}
+
+func newLoadGate() *loadGate {
+	return &loadGate{started: make(chan string, 2), release: make(chan struct{})}
+}
+
+func (g *loadGate) releaseAll() { g.releaseMu.Do(func() { close(g.release) }) }
+
+type gatedLoadEngine struct {
+	*engine.Stub
+	id   string
+	gate *loadGate
+}
+
+func (e *gatedLoadEngine) Load(ctx context.Context, opts engine.LoadOptions) error {
+	n := e.gate.active.Add(1)
+	for {
+		max := e.gate.maxActive.Load()
+		if n <= max || e.gate.maxActive.CompareAndSwap(max, n) {
+			break
+		}
+	}
+	e.gate.started <- e.id
+	select {
+	case <-e.gate.release:
+	case <-ctx.Done():
+		e.gate.active.Add(-1)
+		return ctx.Err()
+	}
+	e.gate.active.Add(-1)
+	return e.Stub.Load(ctx, opts)
+}
+
+// TestManagerCapacityReservesForInFlightLoad verifies max_loaded_models=1
+// prevents two different models from starting to load at the same time. The
+// check-only ensureCapacity implementation let both Acquire calls pass the
+// residency check before either model was marked loaded.
+func TestManagerCapacityReservesForInFlightLoad(t *testing.T) {
+	gate := newLoadGate()
+	cfg := testConfig()
+	cfg.MaxLoadedModels = 1
+	cfg.IdleTimeoutSec = 3600
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := NewManager(cfg, func(id string) engine.Engine {
+		return &gatedLoadEngine{Stub: engine.NewStub(id), id: id, gate: gate}
+	}, log)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, id := range []string{"alpha", "beta"} {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			lease, err := mgr.Acquire(context.Background(), id)
+			if lease != nil {
+				lease.Release()
+			}
+			errs <- err
+		}(id)
+	}
+	defer func() {
+		gate.releaseAll()
+		wg.Wait()
+	}()
+
+	select {
+	case <-gate.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no model load started")
+	}
+	// Give the second goroutine time to reach ensureCapacity/Load. With the
+	// race, both loads enter Load and stay blocked here.
+	time.Sleep(200 * time.Millisecond)
+	if got := gate.maxActive.Load(); got > 1 {
+		t.Fatalf("concurrent model loads = %d, want at most 1 with max_loaded_models=1", got)
+	}
+	gate.releaseAll()
+	wg.Wait()
+	if got := gate.maxActive.Load(); got > 1 {
+		t.Fatalf("concurrent model loads = %d, want at most 1", got)
+	}
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Acquire failed: %v", err)
+		}
 	}
 }

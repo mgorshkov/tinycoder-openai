@@ -33,7 +33,11 @@ type entry struct {
 	// loaded is accessed under m.mu by IsLoaded/evictIdle/residentCountLocked/
 	// pickVictimLocked and under e.mu by Acquire/unload; making it atomic keeps
 	// /readyz and /v1/models polling from racing an in-flight load/unload.
-	loaded   atomic.Bool
+	loaded atomic.Bool
+	// reserved is set under m.mu while an in-flight load owns one capacity
+	// slot. Capacity checks count loaded OR reserved entries, so two models
+	// cannot both pass ensureCapacity before either is marked loaded.
+	reserved bool
 	inUse    bool
 	evicting bool
 	lastUsed time.Time
@@ -258,6 +262,8 @@ func (m *Manager) Acquire(ctx context.Context, id string) (*Lease, error) {
 	}
 
 	// Ensure there is room to load (evicting an idle model if at capacity).
+	// On success e owns a reserved capacity slot until the load succeeds or
+	// fails.
 	if err := m.ensureCapacity(ctx, e); err != nil {
 		e.mu.Unlock()
 		return nil, err
@@ -279,11 +285,13 @@ func (m *Manager) Acquire(ctx context.Context, id string) (*Lease, error) {
 	start := time.Now()
 	m.log.Info("loading model", "model", e.id, "path", opts.ModelPath)
 	if err := e.engine.Load(ctx, opts); err != nil {
+		// A failed load must not leak its reserved capacity slot.
+		m.mu.Lock()
+		e.reserved = false
+		m.mu.Unlock()
 		e.mu.Unlock()
 		return nil, fmt.Errorf("load model %s: %w", e.id, err)
 	}
-	e.loaded.Store(true)
-	m.recordWarm(e.id)
 	e.info = e.engine.Info()
 	if e.info.ID == "" {
 		e.info.ID = e.id
@@ -300,7 +308,16 @@ func (m *Manager) Acquire(ctx context.Context, id string) (*Lease, error) {
 	m.log.Info("model loaded", "model", e.id, "architecture", e.info.Architecture,
 		"elapsed", time.Since(start).String())
 
-	m.markInUse(e)
+	// Publish loaded and in-use atomically: the reservation is converted into
+	// residency, and the freshly loaded model cannot be picked as an eviction
+	// victim before its first lease is returned.
+	m.mu.Lock()
+	e.loaded.Store(true)
+	e.reserved = false
+	e.inUse = true
+	e.lastUsed = time.Now()
+	m.mu.Unlock()
+	m.recordWarm(e.id)
 	return &Lease{mgr: m, e: e}, nil
 }
 
@@ -319,6 +336,7 @@ func (m *Manager) ensureCapacity(ctx context.Context, e *entry) error {
 	for {
 		m.mu.Lock()
 		if m.residentCountLocked() < m.cfg.MaxLoadedModels {
+			e.reserved = true
 			m.mu.Unlock()
 			return nil
 		}
@@ -329,7 +347,9 @@ func (m *Manager) ensureCapacity(ctx context.Context, e *entry) error {
 			m.mu.Unlock()
 			m.log.Info("evicting model for capacity", "victim", victim.id, "for", e.id)
 			m.unload(victim)
-			return nil
+			// Re-check capacity: after eviction another caller may have claimed
+			// the freed slot before this goroutine got here.
+			continue
 		}
 		// No idle victim: wait for one to free up. Re-check periodically so we
 		// can honor the context deadline even if no broadcast arrives.
@@ -349,7 +369,7 @@ func (m *Manager) ensureCapacity(ctx context.Context, e *entry) error {
 func (m *Manager) residentCountLocked() int {
 	n := 0
 	for _, e := range m.entries {
-		if e.loaded.Load() {
+		if e.loaded.Load() || e.reserved {
 			n++
 		}
 	}

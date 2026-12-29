@@ -345,3 +345,44 @@ func TestModelsAdvertiseTools(t *testing.T) {
 		t.Fatalf("tools capability missing: %+v", list.Data[0].Capabilities)
 	}
 }
+
+// TestChatToolCallsStreamEmitsEachCallOnce verifies a completed tool call is
+// not re-emitted on every subsequent token. The reply includes trailing text so
+// several chunks arrive after the closing </tool_call>, which used to make the
+// streaming handler parse and emit the same call repeatedly.
+func TestChatToolCallsStreamEmitsEachCallOnce(t *testing.T) {
+	ts := newToolServer(t, toolCallReply+" trailing text")
+	body := `{"model":"alpha","messages":[{"role":"user","content":"weather?"}],"stream":true,
+		"tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object"}}}]}`
+	resp, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	sc := bufio.NewScanner(resp.Body)
+	var toolDeltas int
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		payload := strings.TrimPrefix(line, "data: ")
+		if payload == "[DONE]" {
+			break
+		}
+		var chunk chatChunk
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			t.Fatalf("bad chunk %q: %v", payload, err)
+		}
+		for _, c := range chunk.Choices {
+			toolDeltas += len(c.Delta.ToolCalls)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if toolDeltas != 1 {
+		t.Fatalf("stream emitted %d tool-call deltas for one call, want 1", toolDeltas)
+	}
+}
