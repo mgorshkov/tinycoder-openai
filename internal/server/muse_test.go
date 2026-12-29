@@ -509,3 +509,27 @@ func TestMuseChatTrimsLongHistoryBeforeGeneration(t *testing.T) {
 		t.Fatalf("trimmed prompt lost the latest user turn")
 	}
 }
+
+// TestRenderMuseChatContextInjectionUsesEOT verifies consecutive user messages
+// (as produced by DSH runtime/time context injection) end with <|eot|>, matching
+// the model's chat template. Emitting <|eom|> between user turns corrupts the
+// prompt and leads to malformed native tool calls.
+func TestRenderMuseChatContextInjectionUsesEOT(t *testing.T) {
+	msgs := []chatMessage{
+		{Role: "system", Content: messageContent{text: "You are Roo"}},
+		{Role: "user", Content: messageContent{text: "runtime context"}},
+		{Role: "user", Content: messageContent{text: "time context"}},
+		{Role: "user", Content: messageContent{text: "test"}},
+	}
+	prompt := renderMuseChat(msgs, nil, "", false, time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+	for _, want := range []string{
+		"<|start|>user<|message|>runtime context<|eot|><|start|>user<|message|>time context<|eot|><|start|>user<|message|>test<|eot|>",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("Muse prompt missing %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "runtime context<|eom|>") {
+		t.Fatalf("consecutive user message must end with <|eot|>, got prompt:\n%s", prompt)
+	}
+}

@@ -38,9 +38,9 @@ vet:
 fmt:
 	gofmt -w .
 
-## run: run the native server on :8080
+## run: run the native server on the configured listen address (loopback by default)
 run: native
-	$(BIN) --listen :8080
+	$(BIN)
 
 ## deploy: install build artifacts to the paths in deploy/deploy.config.json (needs root)
 deploy:

@@ -1,11 +1,10 @@
 {
-  "listen": ":8080",
+  "listen": "127.0.0.1:8080",
   "public_url": "https://api.tinycoder.dev/v1",
   "api_keys": [],
+  "allow_unauthenticated": false,
   "tool_calling": true,
-  "allowed_origins": [
-    "*"
-  ],
+  "allowed_origins": [],
   "models_dir": "/data/models",
   "scan_models_dir": false,
   "max_loaded_models": 1,

@@ -344,17 +344,21 @@ pre-formatted prompt.
 
 Precedence: **flags > environment > JSON file > built-in defaults**.
 
+The server fails closed without an API key: `config.example.json` ships with an
+empty `api_keys` list, so add at least one secret (or set
+`allow_unauthenticated: true` for loopback-only development) before starting.
+
 ```bash
 ./build/bin/tinycoder-openai \
   --config /etc/tinycoder/config.json \
-  --listen :8080 \
+  --listen 127.0.0.1:8080 \
   --models-dir /data/models
 ```
 
 | Flag | Env | Default | Description |
 |------|-----|---------|-------------|
 | `--config` | `TINYCODER_CONFIG` | — | JSON config path |
-| `--listen` | `TINYCODER_LISTEN` | `:8080` | Listen address |
+| `--listen` | `TINYCODER_LISTEN` | `127.0.0.1:8080` | Listen address (loopback by default) |
 | `--models-dir` | `TINYCODER_MODELS_DIR` | `/data/models` | Model root |
 | `--log-level` | `TINYCODER_LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `--model` | — | — | Serve exactly this model, replacing the config `models` registry |
@@ -506,9 +510,11 @@ forms; the first non-empty match wins:
 | `?api_key=<key>` | `/v1/models?api_key=sk-live-abc123` | query parameter / browser use |
 
 A missing or unknown key receives `401` with
-`{"error":{"type":"authentication_error","code":"invalid_api_key"}}`. When no
-keys are configured the endpoints are open (intended only for local use);
-`/healthz` and `/readyz` are always unauthenticated for probes.
+`{"error":{"type":"authentication_error","code":"invalid_api_key"}}`. The server
+refuses to start when `api_keys` contains no non-empty key, unless
+`allow_unauthenticated: true` (or `TINYCODER_ALLOW_UNAUTHENTICATED=true`) is set
+together with a loopback listen address. `/healthz` and `/readyz` are always
+unauthenticated for probes.
 
 See [`config.example.json`](config.example.json) for the full schema and the
 editable model registry. Registry entries map a public `id` to a `file`
@@ -532,12 +538,17 @@ served registry.
 
 ## Security
 
-- Set `api_keys` (or `TINYCODER_API_KEYS`) in any public deployment; the server
-  then requires a configured key via `Authorization: Bearer <key>`, an
-  `api-key` / `x-api-key` header, or `?api_key=<key>` on all content endpoints.
-  Any configured key is accepted; unknown or missing keys get `401`.
-- `allowed_origins` defaults to `*`; restrict it to your front-end origins if
-  you expose the API to browsers.
+- The server binds `127.0.0.1:8080` and denies cross-origin browser access by
+  default. Set `api_keys` (or `TINYCODER_API_KEYS`) before exposing it; startup
+  fails without a key unless `allow_unauthenticated: true` is explicitly set
+  with a loopback listen address. Configured keys are required via
+  `Authorization: Bearer <key>`, an `api-key` / `x-api-key` header, or
+  `?api_key=<key>` on all content endpoints; unknown or missing keys get `401`.
+- `allowed_origins` defaults to `[]` (no CORS origins). Add only the front-end
+  origins that need browser access; avoid `*` on a public deployment.
+- An explicitly named config file (`--config` / `TINYCODER_CONFIG`) that cannot
+  be read is a startup error; the server never silently falls back to defaults
+  when a configured path was requested.
 - `max_prompt_tokens` caps `max_tokens`: a request asking for more is clamped to
   this ceiling (not rejected), so OpenAI-compatible clients that request large
   output budgets — e.g. Roo Code, which clamps to 20% of the model's declared

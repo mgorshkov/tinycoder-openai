@@ -5,6 +5,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -34,19 +35,23 @@ type RegistryModel struct {
 
 // Config is the fully resolved server configuration.
 type Config struct {
-	Listen           string   `json:"listen"`
-	PublicURL        string   `json:"public_url"`
-	APIKeys          []string `json:"api_keys"`
-	ToolCalling      bool     `json:"tool_calling"`
-	AllowedOrigins   []string `json:"allowed_origins"`
-	ModelsDir        string   `json:"models_dir"`
-	ScanModelsDir    bool     `json:"scan_models_dir"`
-	MaxLoadedModels  int      `json:"max_loaded_models"`
-	IdleTimeoutSec   int      `json:"idle_timeout_sec"`
-	NThreads         int      `json:"n_threads"`
-	MaxSeqLen        int      `json:"max_seq_len"`
-	DefaultMaxTokens int      `json:"default_max_tokens"`
-	MaxPromptTokens  int      `json:"max_prompt_tokens"`
+	Listen    string   `json:"listen"`
+	PublicURL string   `json:"public_url"`
+	APIKeys   []string `json:"api_keys"`
+	// AllowUnauthenticated explicitly permits starting without API keys. It is
+	// accepted only with a loopback listen address so a misconfigured server
+	// cannot silently expose an unauthenticated API on the network.
+	AllowUnauthenticated bool     `json:"allow_unauthenticated"`
+	ToolCalling          bool     `json:"tool_calling"`
+	AllowedOrigins       []string `json:"allowed_origins"`
+	ModelsDir            string   `json:"models_dir"`
+	ScanModelsDir        bool     `json:"scan_models_dir"`
+	MaxLoadedModels      int      `json:"max_loaded_models"`
+	IdleTimeoutSec       int      `json:"idle_timeout_sec"`
+	NThreads             int      `json:"n_threads"`
+	MaxSeqLen            int      `json:"max_seq_len"`
+	DefaultMaxTokens     int      `json:"default_max_tokens"`
+	MaxPromptTokens      int      `json:"max_prompt_tokens"`
 	// MusePromptTokenBudget bounds the approximate prompt size of a Muse-Glimmer
 	// chat request. When a long conversation would exceed it, the gateway drops
 	// the oldest turns (system prompt, tools and the latest turn are kept) so
@@ -81,12 +86,15 @@ type Config struct {
 // tinycoder-inference (see its README).
 func Default() Config {
 	return Config{
-		Listen:    ":8080",
+		// Bind loopback by default; a public deployment must opt in explicitly
+		// with --listen / TINYCODER_LISTEN and configure an API key.
+		Listen:    "127.0.0.1:8080",
 		PublicURL: "https://api.tinycoder.dev/v1",
 		// Tool calling is a text-based protocol injected into the chat prompt;
 		// see internal/server/tools.go. On by default.
-		ToolCalling:    true,
-		AllowedOrigins: []string{"*"},
+		ToolCalling: true,
+		// No cross-origin browser access by default.
+		AllowedOrigins: []string{},
 		ModelsDir:      "/data/models",
 		// Only models declared in "models" are advertised by /v1/models. Model
 		// directory scanning is opt-in (TINYCODER_SCAN_MODELS_DIR / DiscoverModels)
@@ -357,8 +365,9 @@ var configSliceTags = func() map[string]bool {
 	return tags
 }()
 
-// Load reads a JSON config file and overlays it on the defaults. A missing
-// path is not an error (defaults are returned unchanged). An explicit JSON
+// Load reads a JSON config file and overlays it on the defaults. An empty path
+// means "no config file" and returns the defaults; an explicitly named path
+// that cannot be read is an error. An explicit JSON
 // null keeps the default for a scalar field but clears a list field (api_keys,
 // allowed_origins, preload_models, models) to nil, preserving pre-branch
 // behavior: null means "no CORS origins" and "no models", not the defaults.
@@ -372,9 +381,6 @@ func Load(path string) (Config, error) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return cfg, nil
-		}
 		return cfg, fmt.Errorf("read config %q: %w", path, err)
 	}
 	// Decode into an overlay map so absent keys keep defaults.
@@ -450,6 +456,13 @@ func Load(path string) (Config, error) {
 
 // ApplyEnv overlays environment variables (TINYCODER_*).
 func (c *Config) ApplyEnv() error {
+	if v := os.Getenv("TINYCODER_ALLOW_UNAUTHENTICATED"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("TINYCODER_ALLOW_UNAUTHENTICATED: %w", err)
+		}
+		c.AllowUnauthenticated = b
+	}
 	if v := os.Getenv("TINYCODER_LISTEN"); v != "" {
 		c.Listen = v
 	}
@@ -524,6 +537,13 @@ func (c *Config) Validate() error {
 	if c.Listen == "" {
 		return fmt.Errorf("listen address must not be empty")
 	}
+	if c.AllowUnauthenticated {
+		if !isLoopbackListen(c.Listen) {
+			return fmt.Errorf("allow_unauthenticated requires a loopback listen address, got %q", c.Listen)
+		}
+	} else if len(c.AuthKeySet()) == 0 {
+		return fmt.Errorf("api_keys must contain at least one non-empty key (set api_keys/TINYCODER_API_KEYS, or allow_unauthenticated: true for loopback-only development)")
+	}
 	if c.MaxLoadedModels < 1 {
 		return fmt.Errorf("max_loaded_models must be >= 1")
 	}
@@ -568,6 +588,20 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("preload requires a single registered model or preload_models")
 	}
 	return nil
+}
+
+// isLoopbackListen reports whether a TCP listen address is bound to a loopback
+// interface (or localhost), i.e. cannot be reached from another host.
+func isLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // AuthKeySet returns the set of accepted API keys from the api_keys list, with

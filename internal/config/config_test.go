@@ -184,7 +184,7 @@ func TestLoadNullListsClearLists(t *testing.T) {
 
 // TestLoadAbsentListsKeepBuiltins verifies the other half of the null rule: a
 // config that does not mention the list keys keeps the built-in defaults,
-// including the default registry and the permissive CORS origin.
+// including the default registry and the deny-all CORS default.
 func TestLoadAbsentListsKeepBuiltins(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cfg.json")
@@ -199,8 +199,8 @@ func TestLoadAbsentListsKeepBuiltins(t *testing.T) {
 	if len(cfg.Models) != len(def.Models) {
 		t.Fatalf("len(models) = %d, want the built-in %d", len(cfg.Models), len(def.Models))
 	}
-	if len(cfg.AllowedOrigins) != 1 || cfg.AllowedOrigins[0] != "*" {
-		t.Fatalf("allowed_origins = %v, want the default [*]", cfg.AllowedOrigins)
+	if len(cfg.AllowedOrigins) != 0 {
+		t.Fatalf("allowed_origins = %v, want the default empty list", cfg.AllowedOrigins)
 	}
 }
 
@@ -308,6 +308,7 @@ func TestAuthKeySet(t *testing.T) {
 
 func TestMaxConcurrentDefaultsToModelCount(t *testing.T) {
 	cfg := Default()
+	cfg.APIKeys = []string{"sk-test"}
 	if cfg.MaxConcurrent != 0 {
 		t.Fatalf("zero value should mean auto, got %d", cfg.MaxConcurrent)
 	}
@@ -321,6 +322,7 @@ func TestMaxConcurrentDefaultsToModelCount(t *testing.T) {
 
 	// An explicit value survives validation unchanged.
 	explicit := Default()
+	explicit.APIKeys = []string{"sk-test"}
 	explicit.MaxConcurrent = 1
 	if err := explicit.Validate(); err != nil {
 		t.Fatal(err)
@@ -332,6 +334,7 @@ func TestMaxConcurrentDefaultsToModelCount(t *testing.T) {
 
 func TestValidateRejectsDuplicates(t *testing.T) {
 	cfg := Default()
+	cfg.APIKeys = []string{"sk-test"}
 	cfg.Models = []RegistryModel{{ID: "a", File: "a.gguf"}, {ID: "a", File: "b.gguf"}}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected duplicate id validation error")
@@ -552,6 +555,7 @@ func TestApplyModelFlagsPreloadInteraction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		cfg.APIKeys = []string{"sk-test"}
 		if err := cfg.ApplyModelFlags("/models/solo.gguf", "solo", 0); err != nil {
 			t.Fatal(err)
 		}
@@ -574,6 +578,7 @@ func TestApplyModelFlagsPreloadInteraction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		cfg.APIKeys = []string{"sk-test"}
 		if err := cfg.ApplyModelFlags("/models/solo.gguf", "solo", 4096); err != nil {
 			t.Fatal(err)
 		}
@@ -763,8 +768,9 @@ func TestPreloadIDsDedupes(t *testing.T) {
 // must exist, preload:true needs an unambiguous target, and a negative timeout
 // is rejected.
 func TestValidatePreload(t *testing.T) {
+	withKey := func() Config { c := Default(); c.APIKeys = []string{"sk-test"}; return c }
 	t.Run("unknown preload_models id", func(t *testing.T) {
-		cfg := Default()
+		cfg := withKey()
 		cfg.Models = []RegistryModel{{ID: "alpha", File: "alpha.gguf"}}
 		cfg.PreloadModels = []string{"nope"}
 		err := cfg.Validate()
@@ -774,7 +780,7 @@ func TestValidatePreload(t *testing.T) {
 	})
 
 	t.Run("preload several models without a list", func(t *testing.T) {
-		cfg := Default()
+		cfg := withKey()
 		cfg.Models = []RegistryModel{{ID: "alpha", File: "alpha.gguf"}, {ID: "beta", File: "beta.gguf"}}
 		cfg.Preload = true
 		err := cfg.Validate()
@@ -784,7 +790,7 @@ func TestValidatePreload(t *testing.T) {
 	})
 
 	t.Run("negative timeout", func(t *testing.T) {
-		cfg := Default()
+		cfg := withKey()
 		cfg.Models = []RegistryModel{{ID: "alpha", File: "alpha.gguf"}}
 		cfg.PreloadTimeoutSec = -1
 		if err := cfg.Validate(); err == nil {
@@ -793,7 +799,7 @@ func TestValidatePreload(t *testing.T) {
 	})
 
 	t.Run("valid explicit list for several models", func(t *testing.T) {
-		cfg := Default()
+		cfg := withKey()
 		cfg.Models = []RegistryModel{{ID: "alpha", File: "alpha.gguf"}, {ID: "beta", File: "beta.gguf"}}
 		cfg.PreloadModels = []string{"alpha"}
 		if err := cfg.Validate(); err != nil {
@@ -832,7 +838,7 @@ func TestPreloadTimeoutDefaultAndEnv(t *testing.T) {
 func TestExistingConfigWithoutPreloadKeysValidates(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cfg.json")
-	body := `{"listen":":1234","models":[{"id":"solo","name":"Solo","file":"solo.gguf"}]}`
+	body := `{"listen":":1234","api_keys":["sk-test"],"models":[{"id":"solo","name":"Solo","file":"solo.gguf"}]}`
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -947,5 +953,54 @@ func TestMusePromptBudgetDefaultAndOverlay(t *testing.T) {
 	}
 	if cfg.MusePromptTokenBudget != 0 {
 		t.Fatalf("explicit 0 should disable trimming, got %d", cfg.MusePromptTokenBudget)
+	}
+}
+
+// TestLoadExplicitMissingPathFails verifies an explicitly requested config file
+// that does not exist is a startup error instead of silently falling back to
+// the defaults.
+func TestLoadExplicitMissingPathFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "does-not-exist.json")
+	if _, err := Load(path); err == nil {
+		t.Fatal("Load(missing path) = nil error, want a read error")
+	}
+}
+
+// TestDefaultSecurityPosture verifies the built-in defaults do not expose an
+// unauthenticated, wildcard-CORS server on every interface.
+func TestDefaultSecurityPosture(t *testing.T) {
+	cfg := Default()
+	if cfg.Listen != "127.0.0.1:8080" {
+		t.Fatalf("default listen = %q, want loopback 127.0.0.1:8080", cfg.Listen)
+	}
+	if len(cfg.AllowedOrigins) != 0 {
+		t.Fatalf("default allowed_origins = %v, want empty (no cross-origin access)", cfg.AllowedOrigins)
+	}
+	if cfg.AllowUnauthenticated {
+		t.Fatal("default allow_unauthenticated = true, want false")
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Default().Validate() = nil, want missing api_keys error")
+	}
+}
+
+func TestValidateRequiresAPIKeysUnlessExplicitlyUnauthenticated(t *testing.T) {
+	cfg := Default()
+	cfg.APIKeys = []string{"sk-test"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() with api key = %v", err)
+	}
+
+	cfg = Default()
+	cfg.AllowUnauthenticated = true // loopback default listen
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() unauthenticated loopback = %v", err)
+	}
+
+	cfg = Default()
+	cfg.AllowUnauthenticated = true
+	cfg.Listen = ":8080"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate() unauthenticated wildcard listen = nil, want error")
 	}
 }

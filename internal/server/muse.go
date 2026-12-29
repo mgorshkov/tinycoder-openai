@@ -296,7 +296,13 @@ func renderMuseMessage(m chatMessage, endToken string, toolNames map[string]stri
 			b.WriteString(museEscHeader(recipient))
 			b.WriteString("<|message|>")
 			b.WriteString(body)
-			b.WriteString(endToken)
+			// Match the Muse template: a user-facing assistant message ends the
+			// turn with <|eot|>; self/commentary channels continue with <|eom|>.
+			if recipient == "user" {
+				b.WriteString("<|eot|>")
+			} else {
+				b.WriteString("<|eom|>")
+			}
 		}
 	case "tool":
 		name := m.Name
@@ -316,17 +322,19 @@ func renderMuseMessage(m chatMessage, endToken string, toolNames map[string]stri
 		b.WriteString("\">\n")
 		b.WriteString(museEscape(m.Content.text))
 		b.WriteString("\n</tool_output>")
-		b.WriteString(endToken)
+		b.WriteString("<|eot|>")
 	case "system", "developer":
 		b.WriteString("<|start|>")
 		b.WriteString(m.Role)
 		b.WriteString("<|message|>")
 		b.WriteString(museEscape(m.Content.text))
-		b.WriteString(endToken)
+		b.WriteString("<|eot|>")
 	default:
+		// The Muse template terminates every user message with <|eot|>, even
+		// when consecutive user/context messages appear back-to-back.
 		b.WriteString("<|start|>user<|message|>")
 		b.WriteString(museEscape(m.Content.text))
-		b.WriteString(endToken)
+		b.WriteString("<|eot|>")
 	}
 	return b.String()
 }
