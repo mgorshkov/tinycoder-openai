@@ -715,11 +715,54 @@ func (s *Server) isMuseModel(modelID string) bool {
 // prompt stays comfortably inside the requested budget.
 const museApproxCharsPerToken = 4
 
+// museIsTrailingContextNotice reports whether a user-role message is one of
+// the harness's trailing runtime/time/model-selection notices rather than the
+// user's actual prompt. DSH appends these notices after the prompt, so a trimmer
+// that only protects the final message can silently discard the request.
+func museIsTrailingContextNotice(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return true
+	}
+	for _, prefix := range []string{
+		"<system-reminder>",
+		"Time sampled while preparing ",
+		"[model changed:",
+		"This is an automatically generated checkpoint condensing",
+		"The user changed the approval policy",
+		"The following workspace instructions",
+		"The available skill catalog changed",
+	} {
+		if strings.HasPrefix(t, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// museLatestUserPromptStart finds the real user prompt at the head of the
+// trailing run of user-role messages. It ignores runtime/time notices appended
+// after the prompt and compaction checkpoints before it. If the request does
+// not end in user-role messages (for example it ends in tool results), it
+// returns false and the caller keeps the existing tool-group floor.
+func museLatestUserPromptStart(messages []chatMessage, firstKept int) (int, bool) {
+	for i := len(messages) - 1; i >= firstKept; i-- {
+		if messages[i].Role != "user" {
+			return 0, false
+		}
+		if !museIsTrailingContextNotice(messages[i].Content.text) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 // renderMuseChatBounded renders a Muse chat prompt, optionally dropping the
 // oldest complete turns until the approximate token budget fits. It always
-// keeps the leading system prompt, the tool declarations, and the latest turn
-// (including the assistant tool-call message that precedes a trailing tool
-// result). The returned trimmed slice is the message list that was rendered.
+// keeps the leading system prompt, the tool declarations, and the latest user
+// prompt together with the harness runtime notices that follow it, or the
+// latest tool call/result group when the request ends in a tool result. The
+// returned trimmed slice is the message list that was rendered.
 func renderMuseChatBounded(messages []chatMessage, tools []toolDefinition, forced string, required bool, now time.Time, budgetTokens int) (string, []chatMessage, int, int) {
 	full := renderMuseChat(messages, tools, forced, required, now)
 	originalChars := len(full)
@@ -748,6 +791,13 @@ func renderMuseChatBounded(messages []chatMessage, tools []toolDefinition, force
 			i--
 		}
 		minStart = i
+	}
+	// Never let the budget floor fall after the user's prompt just because the
+	// fixed system/tool overhead is already larger than the budget. Keep the
+	// prompt and its trailing runtime notices as one indivisible suffix; older
+	// turns (and a compaction checkpoint) may still be dropped.
+	if start, ok := museLatestUserPromptStart(messages, firstKept); ok {
+		minStart = start
 	}
 	if minStart < firstKept {
 		minStart = firstKept

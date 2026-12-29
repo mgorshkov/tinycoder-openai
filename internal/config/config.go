@@ -107,7 +107,7 @@ func Default() Config {
 		MaxSeqLen:             262144,
 		DefaultMaxTokens:      2048,
 		MaxPromptTokens:       32768,
-		MusePromptTokenBudget: 32768,
+		MusePromptTokenBudget: 8192,
 		RequestTimeoutSec:     600,
 		NoTokenTimeoutSec:     0,
 		HardTimeoutSec:        660,

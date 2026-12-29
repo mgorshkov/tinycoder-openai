@@ -572,14 +572,16 @@ served registry.
   be abandoned. Even with the no-token guard disabled, `request_timeout_sec`
   bounds request handling and generation; the model load itself remains
   cooperative and is not cancellable.
-- `muse_prompt_token_budget` (default `32768`; `0` disables) bounds the
+- `muse_prompt_token_budget` (default `8192`; `0` disables) bounds the
   approximate prompt size of a Muse-Glimmer chat request. When a long harness
   history would exceed it, the gateway drops the oldest complete turns while
   keeping the system prompt, tool declarations and latest turn (including the
-  latest assistant tool call and its tool results), so prefill finishes inside
-  typical client stream-idle windows (for example DSH's default five minutes).
-  The estimate is four characters per token; a trim is logged with the dropped
-  message count and before/after prompt sizes. Set
+  latest assistant tool call and its tool results), so prefill stays
+  interactive. DSH's own system prompt plus tool schemas are already roughly
+  10k tokens, so this default normally drops older chat history; raise it when
+  longer context is worth the extra prefill time. The estimate is four
+  characters per token; a trim is logged with the dropped message count and
+  before/after prompt sizes. Set
   `TINYCODER_MUSE_PROMPT_TOKEN_BUDGET` to override.
 - Cancellation is cooperative across the C ABI: an abort predicate is polled
   inside the engine's per-layer / per-block loop, not only at the token

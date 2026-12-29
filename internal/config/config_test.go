@@ -929,8 +929,8 @@ func TestExampleConfigMatchesBuiltinRegistry(t *testing.T) {
 }
 
 func TestMusePromptBudgetDefaultAndOverlay(t *testing.T) {
-	if got := Default().MusePromptTokenBudget; got != 32768 {
-		t.Fatalf("default muse_prompt_token_budget = %d, want 32768", got)
+	if got := Default().MusePromptTokenBudget; got != 8192 {
+		t.Fatalf("default muse_prompt_token_budget = %d, want 8192", got)
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cfg.json")
@@ -941,7 +941,7 @@ func TestMusePromptBudgetDefaultAndOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.MusePromptTokenBudget != 32768 {
+	if cfg.MusePromptTokenBudget != 8192 {
 		t.Fatalf("absent key should keep the default, got %d", cfg.MusePromptTokenBudget)
 	}
 	if err := os.WriteFile(path, []byte(`{"muse_prompt_token_budget":0}`), 0o644); err != nil {

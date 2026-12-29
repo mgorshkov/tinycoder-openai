@@ -433,6 +433,48 @@ func TestMusePromptBudgetTrimsOldestTurns(t *testing.T) {
 	}
 }
 
+func TestMusePromptBudgetKeepsLatestUserTurnWithTrailingContext(t *testing.T) {
+	// The harness system prompt and tool declarations are fixed overhead. Make
+	// the system prompt larger than the budget so the trimmer cannot fit even
+	// the latest turn and must exercise its "never drop the latest turn" floor.
+	system := strings.Repeat("system instructions ", 3000)
+	msgs := []chatMessage{{Role: "system", Content: messageContent{text: system}}}
+	long := strings.Repeat("history ", 600)
+	for i := 0; i < 8; i++ {
+		msgs = append(msgs,
+			chatMessage{Role: "user", Content: messageContent{text: long}},
+			chatMessage{Role: "assistant", Content: messageContent{text: long}},
+		)
+	}
+	// DSH appends runtime/time/model-selection notices as additional user
+	// messages after the actual user prompt. They belong to the same latest
+	// turn and must not cause the prompt itself to be dropped.
+	msgs = append(msgs,
+		chatMessage{Role: "user", Content: messageContent{text: "Let's check the model. Run unit tests please."}},
+		chatMessage{Role: "user", Content: messageContent{text: "Time sampled while preparing turn 11, step 1."}},
+		chatMessage{Role: "user", Content: messageContent{text: "[model changed: the session continues]"}},
+		chatMessage{Role: "user", Content: messageContent{text: "<system-reminder>Current runtime context.</system-reminder>"}},
+	)
+	now := time.Date(2026, 12, 29, 17, 0, 0, 0, time.UTC)
+	prompt, kept, dropped, _ := renderMuseChatBounded(msgs, nil, "", false, now, config.Default().MusePromptTokenBudget)
+	if dropped == 0 {
+		t.Fatal("expected old history to be dropped")
+	}
+	for _, want := range []string{
+		"Let's check the model. Run unit tests please.",
+		"Time sampled while preparing turn 11",
+		"[model changed: the session continues]",
+		"Current runtime context.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("trimmed prompt lost latest user turn content %q:\n%s", want, prompt)
+		}
+	}
+	if len(kept) < 5 {
+		t.Fatalf("latest user turn was not preserved as a group: %+v", kept)
+	}
+}
+
 func TestMusePromptBudgetKeepsLatestToolCallGroup(t *testing.T) {
 	msgs := []chatMessage{{Role: "system", Content: messageContent{text: "You are Roo"}}}
 	long := strings.Repeat("x", 2000)
