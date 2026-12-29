@@ -31,3 +31,28 @@ func TestContextRefusal(t *testing.T) {
 		})
 	}
 }
+
+// TestPromptExceedsWindow pins the fast-fail decision used before the C++
+// forward pass. An unknown prompt size or window must not fabricate a refusal,
+// and a prompt exactly at the window is still accepted.
+func TestPromptExceedsWindow(t *testing.T) {
+	tests := []struct {
+		name         string
+		promptTokens int
+		window       int
+		want         bool
+	}{
+		{name: "unknown prompt size", promptTokens: 0, window: 1024, want: false},
+		{name: "prompt over window", promptTokens: 1025, window: 1024, want: true},
+		{name: "prompt exactly at window", promptTokens: 1024, window: 1024, want: false},
+		{name: "unknown window", promptTokens: 5000, window: 0, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := promptExceedsWindow(tt.promptTokens, tt.window); got != tt.want {
+				t.Fatalf("promptExceedsWindow(%d, %d) = %v, want %v",
+					tt.promptTokens, tt.window, got, tt.want)
+			}
+		})
+	}
+}

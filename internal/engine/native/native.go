@@ -137,6 +137,14 @@ func contextRefusal(generated, promptTokens, window int) bool {
 	return generated == 0 && window > 0 && promptTokens > window
 }
 
+// promptExceedsWindow reports whether a known prompt token count cannot fit the
+// model's window. Generate uses it before entering the C++ forward pass: the
+// Muse GPU split path starts prefilling before the generic context check, so an
+// oversized prompt would otherwise burn the whole window before being refused.
+func promptExceedsWindow(promptTokens, window int) bool {
+	return promptTokens > 0 && window > 0 && promptTokens > window
+}
+
 // formatChat renders messages through the model's own chat template.
 func (e *Engine) formatChat(messages []engine.Message, addGenerationPrompt bool) (string, error) {
 	n := len(messages)
@@ -235,6 +243,10 @@ func (e *Engine) Generate(ctx context.Context, req engine.GenerateRequest, onTok
 		prompt = rendered
 	}
 	usage.PromptTokens = e.countPromptTokens(prompt)
+	if promptExceedsWindow(usage.PromptTokens, int(e.info.ContextLength)) {
+		return usage, fmt.Errorf("%w: prompt is too long: %d tokens > %d maximum",
+			engine.ErrContextLength, usage.PromptTokens, int(e.info.ContextLength))
+	}
 
 	cPrompt := C.CString(prompt)
 
