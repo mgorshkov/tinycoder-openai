@@ -53,7 +53,7 @@ func (s *Server) modelObjects() []modelObject {
 			Name:          m.Name,
 			Architecture:  m.Architecture,
 			Quantization:  m.Quantization,
-			ContextLength: m.ContextLength,
+			ContextLength: s.mgr.ContextLength(m.ID),
 			SizeBytes:     m.SizeBytes,
 			Loaded:        s.mgr.IsLoaded(m.ID),
 			Capabilities:  s.capabilities(),

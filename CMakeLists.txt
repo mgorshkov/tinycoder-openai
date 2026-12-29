@@ -12,7 +12,9 @@ cmake_minimum_required(VERSION 3.18.0)
 # Use scripts/build.sh to automate both steps.
 #
 # The inference engine is fetched from git via FetchContent (like np/cmake in
-# the engine itself). Use -DTINYCODER_INFERENCE_TAG=<tag> to pin a revision.
+# the engine itself). Use -DTINYCODER_INFERENCE_TAG=<tag-or-commit> to pin a
+# revision, or -DTINYCODER_INFERENCE_SOURCE_DIR=<path> for an offline/local
+# checkout.
 # ---------------------------------------------------------------------------
 project(tinycoder_openai CXX)
 
@@ -33,12 +35,17 @@ set(ENABLE_AVX512_VBMI2 "Enable AVX-512 VBMI2 in the inference core (Ice Lake+ o
 set(ENABLE_AMX "Enable AMX in the inference core (Sapphire Rapids+ only)" CACHE BOOL "OFF")
 
 # ---- Inference engine sources ----
-# The engine is always fetched from git (FetchContent); local checkouts are
-# intentionally unsupported so the built revision is reproducible.
+# The engine is fetched from git at the pinned revision (FetchContent) by
+# default; TINYCODER_INFERENCE_SOURCE_DIR supplies a local checkout for offline
+# or development builds.
 set(TINYCODER_INFERENCE_REPOSITORY "https://github.com/mgorshkov/tinycoder-inference.git"
     CACHE STRING "Git repository for tinycoder-inference")
-set(TINYCODER_INFERENCE_TAG "main"
+set(TINYCODER_INFERENCE_TAG "fd6e346d35f1443e2d9b15b24bcc03f01c1a236a"
     CACHE STRING "Git tag/branch/commit for tinycoder-inference")
+set(TINYCODER_INFERENCE_SOURCE_DIR ""
+    CACHE PATH "Local tinycoder-inference checkout (bypasses FetchContent)")
+set(TINYCODER_CMAKE_SOURCE_DIR ""
+    CACHE PATH "Local mgorshkov/cmake checkout (offline builds)")
 
 # Forward the engine build options BEFORE MakeAvailable: the engine's own
 # FetchContent logic fetches its np/cmake dependencies unless a parent has
@@ -78,19 +85,41 @@ if(ENABLE_CUDA)
     enable_language(CUDA)
 endif()
 
-# Always clone the engine from git at the requested revision.
-message(STATUS "tinycoder-openai: fetching tinycoder-inference from ${TINYCODER_INFERENCE_REPOSITORY}@${TINYCODER_INFERENCE_TAG}")
-FetchContent_Declare(
-    tinycoder_inference
-    GIT_REPOSITORY "${TINYCODER_INFERENCE_REPOSITORY}"
-    GIT_TAG "${TINYCODER_INFERENCE_TAG}"
-    GIT_SHALLOW TRUE
-)
+# A local cmake checkout avoids the engine's own network fetch for offline builds.
+if(TINYCODER_CMAKE_SOURCE_DIR)
+    if(NOT EXISTS "${TINYCODER_CMAKE_SOURCE_DIR}/Config.cmake")
+        message(FATAL_ERROR "TINYCODER_CMAKE_SOURCE_DIR does not contain Config.cmake: ${TINYCODER_CMAKE_SOURCE_DIR}")
+    endif()
+    set(cmake_SOURCE_DIR "${TINYCODER_CMAKE_SOURCE_DIR}")
+endif()
 
-# MakeAvailable clones the engine (git fetch) AND add_subdirectory's it, so we
-# must not call add_subdirectory ourselves.
-FetchContent_MakeAvailable(tinycoder_inference)
-set(TINYCODER_INFERENCE_DIR "${tinycoder_inference_SOURCE_DIR}")
+if(TINYCODER_INFERENCE_SOURCE_DIR)
+    if(NOT EXISTS "${TINYCODER_INFERENCE_SOURCE_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "TINYCODER_INFERENCE_SOURCE_DIR does not contain CMakeLists.txt: ${TINYCODER_INFERENCE_SOURCE_DIR}")
+    endif()
+    message(STATUS "tinycoder-openai: using local tinycoder-inference at ${TINYCODER_INFERENCE_SOURCE_DIR}")
+    set(TINYCODER_INFERENCE_DIR "${TINYCODER_INFERENCE_SOURCE_DIR}")
+    add_subdirectory("${TINYCODER_INFERENCE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/tinycoder_inference_local")
+else()
+    # Always clone the engine from git at the requested revision. Full commit
+    # hashes must be fetched without shallow restrictions so the requested
+    # revision resolves reliably.
+    message(STATUS "tinycoder-openai: fetching tinycoder-inference from ${TINYCODER_INFERENCE_REPOSITORY}@${TINYCODER_INFERENCE_TAG}")
+    set(_tc_inference_shallow TRUE)
+    if(TINYCODER_INFERENCE_TAG MATCHES "^[0-9a-fA-F]{40}$")
+        set(_tc_inference_shallow FALSE)
+    endif()
+    FetchContent_Declare(
+        tinycoder_inference
+        GIT_REPOSITORY "${TINYCODER_INFERENCE_REPOSITORY}"
+        GIT_TAG "${TINYCODER_INFERENCE_TAG}"
+        GIT_SHALLOW ${_tc_inference_shallow}
+    )
+    # MakeAvailable clones the engine (git fetch) AND add_subdirectory's it, so
+    # we must not call add_subdirectory ourselves.
+    FetchContent_MakeAvailable(tinycoder_inference)
+    set(TINYCODER_INFERENCE_DIR "${tinycoder_inference_SOURCE_DIR}")
+endif()
 
 # ---- C ABI bridge shim ----
 # Built as a SHARED library so its transitive static dependencies

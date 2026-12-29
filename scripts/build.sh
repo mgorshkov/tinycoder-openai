@@ -12,7 +12,8 @@
 # (like the engine fetches its own np/cmake dependencies), and produces
 # build/native/libtinycoder_bridge.so, then compiles the Go binary with CGO
 # (the native engine is the default; no build tag is needed). Pin a revision
-# with `-DTINYCODER_INFERENCE_TAG=<tag>` passed via CMAKE_ARGS, e.g.
+# with `-DTINYCODER_INFERENCE_TAG=<tag-or-commit>` passed via CMAKE_ARGS, or
+# use a local checkout with -DTINYCODER_INFERENCE_SOURCE_DIR=<path>, e.g.
 #   CMAKE_ARGS="-DTINYCODER_INFERENCE_TAG=v1.2" ./scripts/build.sh
 #
 # The native build tree (build/native) is removed before configuring for a

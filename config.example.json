@@ -191,7 +191,7 @@
       "file": "glm/GLM-5.3-Flash-UD-IQ2_XXS.gguf",
       "architecture": "glm5-next",
       "quantization": "UD-IQ2_XXS",
-      "context_length": 262144,
+      "context_length": 2048,
       "description": "320B-A18B CPU-path benchmark model."
     },
     {

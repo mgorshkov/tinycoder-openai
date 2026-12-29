@@ -292,12 +292,13 @@ func builtinModels() []RegistryModel {
 			Description:   "41-block hybrid MoE benchmark model (two-part split GGUF).",
 		},
 		{
-			ID:            "glm-5.3-flash",
-			Name:          "GLM-5.3-Flash",
-			File:          "glm/GLM-5.3-Flash-UD-IQ2_XXS.gguf",
-			Architecture:  "glm5-next",
-			Quantization:  "UD-IQ2_XXS",
-			ContextLength: 262144,
+			ID:           "glm-5.3-flash",
+			Name:         "GLM-5.3-Flash",
+			File:         "glm/GLM-5.3-Flash-UD-IQ2_XXS.gguf",
+			Architecture: "glm5-next",
+			Quantization: "UD-IQ2_XXS",
+			// The dedicated glm5-next engine currently caps its context at 2048.
+			ContextLength: 2048,
 			Description:   "320B-A18B CPU-path benchmark model.",
 		},
 		{

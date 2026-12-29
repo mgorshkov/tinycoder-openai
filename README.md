@@ -19,9 +19,10 @@ Code extension uses locally.
 
 Requirements: **Go ≥ 1.22**. Native builds additionally need a **C++20
 compiler**, **CMake ≥ 3.18** and **Git**. `tinycoder-inference` is fetched
-automatically from git via CMake `FetchContent` (the same way the engine
-fetches its `np`/`cmake` dependencies); a specific revision can be pinned with
-`-DTINYCODER_INFERENCE_TAG=<tag>`.
+automatically from git via CMake `FetchContent`; a specific revision can be
+pinned with `-DTINYCODER_INFERENCE_TAG=<tag-or-commit>`. For an offline/local
+checkout pass `-DTINYCODER_INFERENCE_SOURCE_DIR=<path>` (and optionally
+`-DTINYCODER_CMAKE_SOURCE_DIR=<mgorshkov/cmake path>`).
 
 The **native engine is the default**: a plain `go build` compiles it (with CGO
 enabled) and links the bridge. The dependency-free stub is opt-in via the
@@ -33,6 +34,10 @@ enabled) and links the bridge. The dependency-free stub is opt-in via the
 
 # Native engine, CPU only
 ./scripts/build.sh --cpu
+
+# Native build against a local inference checkout (offline-friendly)
+CMAKE_ARGS="-DTINYCODER_INFERENCE_SOURCE_DIR=$PWD/../tinycoder-inference" \
+  ./scripts/build.sh --no-clean
 
 # Stub engine (no native toolchain) — for development / tests
 ./scripts/build.sh --stub       # or: make stub
@@ -190,7 +195,11 @@ Other requests keep the `400` above. The default window is **262,144 tokens
 (256K)**; `max_seq_len` and per-model `context_length` override it, and the
 built-in registry covers the checkpoints benchmarked in
 `../tinycoder-inference` (including the Ornith, Bonsai, GigaChat, Nemotron,
-Inkling, Qwen4, GLM, Muse-Glimmer, and Qwen2.5/Qwen3.5 variants). Both
+Inkling, Qwen4, GLM, Muse-Glimmer, and Qwen2.5/Qwen3.5 variants). The GLM
+registry entry advertises 2,048 tokens because the dedicated `glm5-next` engine
+currently caps its context at that size; `/v1/models` reports the window the
+engine actually granted once a model is loaded, separately from the registry
+ceiling. Both
 Muse-Glimmer formats are registered: the official Q4_K GGUF
 (`muse-glimmer-1.5-30b`) and Meta's packed INT4 folder
 (`muse-glimmer-1.5-30b-packed`, requantized to Q4_K at load). Their registry

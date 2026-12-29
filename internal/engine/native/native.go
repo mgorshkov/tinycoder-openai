@@ -104,6 +104,17 @@ func (e *Engine) Capabilities() engine.Capabilities {
 	return engine.Capabilities{Native: true, Streaming: true, Chat: true}
 }
 
+// lastGenerateStatus reads the engine-side terminal reason and error message
+// for the most recent generation on this handle.
+func (e *Engine) lastGenerateStatus() (int, string) {
+	var (
+		reason C.int
+		msg    [1024]C.char
+	)
+	C.tc_engine_last_generate_status(e.handle, &reason, &msg[0], C.int(len(msg)))
+	return int(reason), C.GoString(&msg[0])
+}
+
 func (e *Engine) queryInfo() engine.ModelInfo {
 	var (
 		name    [256]C.char
@@ -279,6 +290,37 @@ func (e *Engine) Generate(ctx context.Context, req engine.GenerateRequest, onTok
 			C.float(req.TopK), C.float(req.RepeatPenalty), C.int(req.RepeatLastN),
 			C.uint32_t(req.Seed), cb, abort, C.uintptr_t(h),
 		)
+		status, statusMsg := e.lastGenerateStatus()
+		switch status {
+		case C.TC_STOP_ERROR:
+			if statusMsg == "" {
+				statusMsg = lastError()
+			}
+			if statusMsg == "" {
+				statusMsg = "generation failed"
+			}
+			if rc >= 0 {
+				generated = int(rc)
+			} else {
+				generated = int(gc.tokens.Load())
+			}
+			genErr = fmt.Errorf("generate: %s", statusMsg)
+			return
+		case C.TC_STOP_CANCELLED:
+			generated = int(gc.tokens.Load())
+			if gc.canceled.Load() || gc.noToken.Load() || gc.stopped.Load() {
+				return
+			}
+			if statusMsg == "" {
+				statusMsg = "generation cancelled by engine"
+			}
+			genErr = fmt.Errorf("generate: %s", statusMsg)
+			return
+		case C.TC_STOP_CONTEXT_FULL:
+			generated = int(gc.tokens.Load())
+			genErr = fmt.Errorf("%w: context window exhausted", engine.ErrContextLength)
+			return
+		}
 		if rc < 0 {
 			// A negative rc is the cooperative abort the shim returns when its
 			// layer loop stops early. Only treat it as a hard error when neither

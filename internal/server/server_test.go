@@ -778,3 +778,55 @@ func TestManagerSerializesGenerations(t *testing.T) {
 		t.Fatalf("expected serialized generation per model, max concurrent = %d", maxSeen)
 	}
 }
+
+// constrainedEngine reports a smaller context window than the registry's
+// advertised ceiling after load, as the real GLM engine does.
+type constrainedEngine struct {
+	*engine.Stub
+	info engine.ModelInfo
+}
+
+func (e *constrainedEngine) Load(ctx context.Context, opts engine.LoadOptions) error {
+	if err := e.Stub.Load(ctx, opts); err != nil {
+		return err
+	}
+	e.info = e.Stub.Info()
+	e.info.ContextLength = 2048
+	e.info.MaxSeqLen = 2048
+	return nil
+}
+
+func (e *constrainedEngine) Info() engine.ModelInfo { return e.info }
+
+// TestModelsAdvertiseLoadedContextWindow verifies /v1/models publishes the
+// window the engine actually granted after load, not just the registry ceiling.
+func TestModelsAdvertiseLoadedContextWindow(t *testing.T) {
+	cfg := testConfig()
+	cfg.Models[0].ContextLength = 262144
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := NewManager(cfg, func(id string) engine.Engine {
+		return &constrainedEngine{Stub: engine.NewStub(id)}
+	}, log)
+	lease, err := mgr.Acquire(context.Background(), "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	ts := httptest.NewServer(New(cfg, mgr, log).Handler())
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out modelsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range out.Data {
+		if m.ID == "alpha" && m.ContextLength != 2048 {
+			t.Fatalf("loaded alpha context_length = %d, want engine-reported 2048", m.ContextLength)
+		}
+	}
+}

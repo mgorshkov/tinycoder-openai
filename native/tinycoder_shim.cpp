@@ -298,6 +298,19 @@ int tc_engine_clear_kv(tc_engine_t engine) {
     }
 }
 
+void tc_engine_last_generate_status(tc_engine_t engine, int *reason,
+                                    char *message, int message_cap) {
+    clearError();
+    if (engine == nullptr) {
+        if (reason) *reason = TC_STOP_ERROR;
+        if (message && message_cap > 0) message[0] = '\0';
+        return;
+    }
+    auto *model = static_cast<tinycoder::Model *>(engine);
+    if (reason) *reason = static_cast<int>(model->lastGenerateStatus());
+    if (message) copyOut(model->lastGenerateError(), message, message_cap);
+}
+
 int tc_engine_generate(tc_engine_t engine, const char *prompt, int max_tokens,
                        float temperature, float top_p, float top_k,
                        float repeat_penalty, int repeat_last_n, uint32_t seed,

@@ -890,7 +890,7 @@ func TestBuiltinModelsIncludeBenchmarkedModels(t *testing.T) {
 		"gigachat3.1-10b-a1.8b-q4-k-m": 262144,
 		"nemotron-3.5-bolt-e4b":        262144,
 		"qwen4-35b-a3b":                262144,
-		"glm-5.3-flash":                262144,
+		"glm-5.3-flash":                2048,
 		"qwen2.5-0.5b":                 262144,
 		"muse-glimmer-1.5-30b":         262144,
 		"muse-glimmer-1.5-30b-packed":  262144,

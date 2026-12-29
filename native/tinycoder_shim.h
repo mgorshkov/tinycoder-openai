@@ -17,9 +17,19 @@ extern "C" {
 /* Opaque engine handle. */
 typedef void *tc_engine_t;
 
-/* Bump this when the ABI changes incompatibly.
- * 2: tc_engine_generate takes an abort predicate + threaded-thread setter. */
-#define TC_ABI_VERSION 2
+/* Bump this when the ABI changes.
+ * 2: tc_engine_generate takes an abort predicate + threaded-thread setter.
+ * 3: tc_engine_last_generate_status exposes the terminal generation status. */
+#define TC_ABI_VERSION 3
+
+/* Terminal status reported by tc_engine_last_generate_status. */
+enum {
+    TC_STOP_END_OF_TEXT = 0,
+    TC_STOP_MAX_TOKENS = 1,
+    TC_STOP_CANCELLED = 2,
+    TC_STOP_CONTEXT_FULL = 3,
+    TC_STOP_ERROR = 4
+};
 
 /* Construct a new (empty) C++ Model and return an opaque handle.
  * The handle must be released with tc_engine_unload. */
@@ -87,6 +97,12 @@ int tc_engine_generate(tc_engine_t engine, const char *prompt, int max_tokens,
                        float temperature, float top_p, float top_k,
                        float repeat_penalty, int repeat_last_n, uint32_t seed,
                        tc_token_cb cb, tc_abort_cb abort_cb, uintptr_t user);
+
+/* Terminal reason of the most recent generate call on this engine. `reason`
+ * receives one of TC_STOP_*; `message` (may be NULL) receives a descriptive
+ * error for TC_STOP_ERROR or an empty string otherwise. */
+void tc_engine_last_generate_status(tc_engine_t engine, int *reason,
+                                    char *message, int message_cap);
 
 /* Thread-safe last error message for the calling thread. Never NULL. */
 const char *tc_last_error(void);

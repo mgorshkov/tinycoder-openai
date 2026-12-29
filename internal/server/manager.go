@@ -42,6 +42,9 @@ type entry struct {
 	evicting bool
 	lastUsed time.Time
 	info     engine.ModelInfo
+	// contextLength is the window reported by the engine after load, published
+	// atomically for /v1/models without blocking behind generation.
+	contextLength atomic.Int64
 }
 
 // Manager lazily loads registry models into engines, enforces a capacity on
@@ -129,6 +132,26 @@ func (m *Manager) IsLoaded(id string) bool {
 	return ok && e.loaded.Load()
 }
 
+// ContextLength returns the effective context window for id: the engine-reported
+// window when resident, otherwise the registry entry (or the global default).
+func (m *Manager) ContextLength(id string) int {
+	m.mu.Lock()
+	e, ok := m.entries[id]
+	m.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	if e.loaded.Load() {
+		if window := e.contextLength.Load(); window > 0 {
+			return int(window)
+		}
+	}
+	if e.cfg.ContextLength > 0 {
+		return e.cfg.ContextLength
+	}
+	return m.cfg.MaxSeqLen
+}
+
 // ModelByID returns the registry entry for id.
 func (m *Manager) ModelByID(id string) (config.RegistryModel, bool) {
 	m.mu.Lock()
@@ -193,6 +216,7 @@ func (m *Manager) unload(e *entry) {
 	err := e.engine.Unload()
 	e.loaded.Store(false)
 	e.info = engine.ModelInfo{}
+	e.contextLength.Store(0)
 	e.mu.Unlock()
 	m.mu.Lock()
 	e.evicting = false
@@ -259,6 +283,7 @@ func (m *Manager) Acquire(ctx context.Context, id string) (*Lease, error) {
 		_ = e.engine.Unload()
 		e.loaded.Store(false)
 		e.info = engine.ModelInfo{}
+		e.contextLength.Store(0)
 	}
 
 	// Ensure there is room to load (evicting an idle model if at capacity).
@@ -305,6 +330,7 @@ func (m *Manager) Acquire(ctx context.Context, id string) (*Lease, error) {
 	if e.info.SizeBytes == 0 {
 		e.info.SizeBytes = e.cfg.SizeBytes
 	}
+	e.contextLength.Store(int64(e.info.ContextLength))
 	m.log.Info("model loaded", "model", e.id, "architecture", e.info.Architecture,
 		"elapsed", time.Since(start).String())
 
