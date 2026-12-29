@@ -121,22 +121,7 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 
 	isChat := chatRequired || len(req.Chat) > 0
 
-	// Tool calling is a chat-only feature. When the client offers tools and does
-	// not disable them with tool_choice:"none", a tool protocol is injected into
-	// the prompt and calls are parsed back out of the model's text.
-	toolInstr := ""
-	if isChat && s.cfg.ToolCalling {
-		mode, forced := normalizeToolChoice(req.ToolChoice, req.Tools)
-		if mode != "none" {
-			toolInstr = buildToolInstructions(req.Tools)
-			if toolInstr != "" && forced != "" {
-				toolInstr += "\n\nFor this request you MUST call the function \"" + forced + "\"."
-			}
-		}
-	}
-	parseTools := toolInstr != ""
-
-	genReq, modelID, err := s.buildRequest(req, chatRequired, toolInstr)
+	genReq, modelID, err := s.buildRequest(req, chatRequired, "")
 	if err != nil {
 		// Every buildRequest failure is a client-side request problem (unknown
 		// model id, missing messages/prompt, out-of-range parameter), so it is
@@ -149,6 +134,43 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 		}
 		writeError(w, status, err.Error(), "invalid_request_error", code)
 		return
+	}
+
+	// Tool calling is a chat-only feature. Most models use the gateway's
+	// <tool_call> JSON protocol injected into the system message. Muse-Glimmer
+	// has its own native channel/tool template, so for it the tools are
+	// rendered into the native prompt and parsed back out of its channel
+	// output below.
+	muse := isChat && s.isMuseModel(modelID)
+	parseTools := false
+	var museTools []toolDefinition
+	var museForced string
+	var museRequired bool
+	if isChat && s.cfg.ToolCalling {
+		mode, forced := normalizeToolChoice(req.ToolChoice, req.Tools)
+		if mode != "none" && len(req.Tools) > 0 {
+			if muse {
+				museTools = req.Tools
+				museForced = forced
+				museRequired = mode == "required"
+			} else {
+				toolInstr := buildToolInstructions(req.Tools)
+				if toolInstr != "" && forced != "" {
+					toolInstr += "\n\nFor this request you MUST call the function \"" + forced + "\"."
+				}
+				if toolInstr != "" {
+					injectSystem(&genReq.Messages, toolInstr)
+					parseTools = true
+				}
+			}
+		}
+	}
+	if muse {
+		// The engine's generic Muse framing has no tool definitions and uses a
+		// single assistant->user channel for history. Render the model's real
+		// template here and let the engine tokenize the resulting raw prompt.
+		genReq.Prompt = renderMuseChat(req.Chat, museTools, museForced, museRequired, time.Now())
+		genReq.Messages = nil
 	}
 
 	// One request context bounds request handling, the prompt-window preflight
@@ -169,7 +191,11 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 	includeUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
 	if req.Stream {
 		if isChat {
-			s.streamChat(w, ctx, modelID, genReq, includeUsage, parseTools)
+			if muse {
+				s.streamChatMuse(w, ctx, modelID, genReq, includeUsage, museTools)
+			} else {
+				s.streamChat(w, ctx, modelID, genReq, includeUsage, parseTools)
+			}
 		} else {
 			s.streamCompletion(w, ctx, modelID, genReq, includeUsage)
 		}
@@ -179,6 +205,12 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 	var b strings.Builder
 	usage, err := s.mgr.Generate(ctx, modelID, genReq, func(t engine.Token) bool {
 		b.WriteString(t.Text)
+		// Stop as soon as the model leaves a completed tool call for a
+		// non-tool channel; otherwise it keeps "waiting" for the tool result
+		// inside the same assistant turn.
+		if muse && strings.Contains(t.Text, "<|message|>") && museShouldStop(b.String()) {
+			return false
+		}
 		return true
 	})
 	if err != nil {
@@ -187,6 +219,30 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 	}
 
 	if isChat {
+		if muse {
+			content, calls := parseMuseOutput(b.String(), museTools, len(museTools) > 0)
+			finish := "stop"
+			if len(calls) > 0 {
+				finish = "tool_calls"
+			}
+			writeJSON(w, http.StatusOK, chatResponse{
+				ID:      newID("chatcmpl"),
+				Object:  "chat.completion",
+				Created: nowUnix(),
+				Model:   modelID,
+				Choices: []chatChoice{{
+					Index: 0,
+					Message: chatMessage{
+						Role:      "assistant",
+						Content:   messageContent{text: content},
+						ToolCalls: calls,
+					},
+					FinishReason: finish,
+				}},
+				Usage: toUsageDTO(usage),
+			})
+			return
+		}
 		text := b.String()
 		if parseTools {
 			if calls := parseToolCalls(text); len(calls) > 0 {
@@ -569,6 +625,73 @@ func (s *Server) streamChat(w http.ResponseWriter, ctx context.Context, modelID 
 				})
 			}
 		}
+	}
+	sw.write(chatChunk{
+		ID: id, Object: "chat.completion.chunk", Created: nowUnix(), Model: modelID,
+		Choices: []chatChoiceDelta{{Index: 0, Delta: delta{}, FinishReason: finish}},
+	})
+	if includeUsage {
+		u := toUsageDTO(usage)
+		sw.write(chatChunk{
+			ID: id, Object: "chat.completion.chunk", Created: nowUnix(), Model: modelID,
+			Choices: []chatChoiceDelta{}, Usage: &u,
+		})
+	}
+	sw.writeDone()
+}
+
+// streamChatMuse serves a Muse-Glimmer chat stream. The model's native channel
+// protocol has to be parsed as a whole before it can be translated into OpenAI
+// content/tool_calls, so tokens are buffered while generation runs and the
+// normalized result is emitted when it finishes (or as soon as a tool call is
+// complete).
+func (s *Server) streamChatMuse(w http.ResponseWriter, ctx context.Context, modelID string, req engine.GenerateRequest, includeUsage bool, tools []toolDefinition) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported", "server_error", "")
+		return
+	}
+	setSSEHeaders(w)
+	sw := newSSEWriter(w, flusher)
+	stopHB := sw.startHeartbeat(sseHeartbeat)
+	defer stopHB()
+
+	id := newID("chatcmpl")
+	sw.write(chatChunk{
+		ID: id, Object: "chat.completion.chunk", Created: nowUnix(), Model: modelID,
+		Choices: []chatChoiceDelta{{Index: 0, Delta: delta{Role: "assistant"}}},
+	})
+
+	var acc strings.Builder
+	usage, genErr := s.mgr.Generate(ctx, modelID, req, func(t engine.Token) bool {
+		acc.WriteString(t.Text)
+		if strings.Contains(t.Text, "<|message|>") && museShouldStop(acc.String()) {
+			return false
+		}
+		return true
+	})
+	if genErr != nil {
+		s.log.Warn("stream generation ended", "model", modelID, "err", genErr)
+		stopHB()
+		sw.writeError(genErr)
+		sw.writeDone()
+		return
+	}
+	stopHB()
+
+	content, calls := parseMuseOutput(acc.String(), tools, len(tools) > 0)
+	if content != "" {
+		sw.write(chatChunk{
+			ID: id, Object: "chat.completion.chunk", Created: nowUnix(), Model: modelID,
+			Choices: []chatChoiceDelta{{Index: 0, Delta: delta{Content: content}}},
+		})
+	}
+	if len(calls) > 0 {
+		emitToolCallDeltas(sw, id, modelID, calls)
+	}
+	finish := "stop"
+	if len(calls) > 0 {
+		finish = "tool_calls"
 	}
 	sw.write(chatChunk{
 		ID: id, Object: "chat.completion.chunk", Created: nowUnix(), Model: modelID,

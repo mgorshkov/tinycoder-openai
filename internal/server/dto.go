@@ -46,6 +46,25 @@ type chatMessage struct {
 	ToolCalls  []toolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	Name       string     `json:"name,omitempty"`
+
+	// ReasoningContent (or the older "reasoning" spelling) is replayed assistant
+	// reasoning. Muse-Glimmer's chat template emits it as an assistant "to=self"
+	// channel message; other architectures ignore it.
+	ReasoningContent string `json:"reasoning_content,omitempty"`
+	Reasoning        string `json:"reasoning,omitempty"`
+
+	// Recipient preserves a native assistant-channel recipient when a client
+	// replays one. OpenAI clients normally omit it.
+	Recipient string `json:"recipient,omitempty"`
+}
+
+// reasoningText returns the assistant reasoning carried in either the modern
+// or legacy field name.
+func (m chatMessage) reasoningText() string {
+	if m.ReasoningContent != "" {
+		return m.ReasoningContent
+	}
+	return m.Reasoning
 }
 
 // ---- Tool calling (OpenAI Chat Completions) ----

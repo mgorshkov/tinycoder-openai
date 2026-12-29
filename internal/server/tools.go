@@ -15,6 +15,10 @@ import (
 // format back into structured tool_calls. This is a text-based protocol (not
 // native constrained decoding), which keeps it dependency-free and works with
 // any instruction-following chat template.
+//
+// Muse-Glimmer is the exception: it has its own channel/recipient and
+// <atem:function_calls> protocol, so its prompt rendering and output parsing
+// live in muse.go instead of this generic protocol.
 
 // toolCallMarker closes a tool-call block.
 const toolCallMarker = "</tool_call>"

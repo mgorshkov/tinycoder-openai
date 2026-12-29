@@ -1,0 +1,702 @@
+package server
+
+import (
+	"encoding/json"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Muse-Glimmer 1.5 does not use the generic <tool_call> JSON protocol. Its
+// chat template is a channel/recipient protocol:
+//
+//	<|start|>assistant to=user<|message|>answer<|eot|>
+//	<|start|>assistant to=<tool><|message|><atem:function_calls>...
+//
+// The model was trained on that template, so for muse-glimmer the gateway
+// renders the prompt itself (instead of injecting the generic tool protocol
+// into a system message) and parses the native output back into OpenAI
+// content/tool_calls. This file owns both sides of that translation.
+
+const museArchitecture = "muse-glimmer"
+
+// museControlReplacer removes the model's framing tokens from user-visible text.
+// Unknown <|...|> sequences are left alone: they can legitimately be part of
+// source code or a tool argument.
+var museControlReplacer = strings.NewReplacer(
+	"<|begin_of_text|>", "",
+	"<|end_of_text|>", "",
+	"<|finetune_right_pad|>", "",
+	"<|start|>", "",
+	"<|message|>", "",
+	"<|eom|>", "",
+	"<|eot|>", "",
+	"<|image_start|>", "",
+	"<|image_end|>", "",
+	"<|vid_start|>", "",
+	"<|vid_end|>", "",
+	"<|vid_frame_separator|>", "",
+)
+
+func museStripControl(s string) string {
+	return museControlReplacer.Replace(s)
+}
+
+// museEscape mirrors the chat template's esc() helper: user-controlled text
+// must never be tokenized as chat framing.
+func museEscape(s string) string {
+	s = strings.ReplaceAll(s, "<|", "< |")
+	s = strings.ReplaceAll(s, "<image>", "< image>")
+	s = strings.ReplaceAll(s, "<video>", "< video>")
+	return s
+}
+
+func museEscHeader(s string) string {
+	s = museEscape(s)
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return s
+}
+
+func museEscAttr(s string) string {
+	s = museEscHeader(s)
+	return strings.NewReplacer(
+		"&", "&amp;",
+		`"`, "&quot;",
+		"'", "&#39;",
+		"<", "&lt;",
+		">", "&gt;",
+	).Replace(s)
+}
+
+// renderMuseSystemPrompt builds the system/developer part of Muse's template.
+func renderMuseSystemPrompt(instructions string, tools []toolDefinition, forced string, required bool, now time.Time) string {
+	instructions = museEscape(instructions)
+	instructions = strings.NewReplacer(
+		"Reasoning effort", "Reasoning strength",
+		"Reasoning Effort", "Reasoning Strength",
+		"reasoning effort", "reasoning strength",
+		"REASONING EFFORT", "REASONING STRENGTH",
+	).Replace(instructions)
+	instructions = strings.TrimSpace(instructions)
+
+	parts := []string{
+		"You are an open source large language model trained by Meta Superintelligence Labs",
+		"Knowledge cutoff: 2026-02-28.",
+	}
+	if !now.IsZero() {
+		parts = append(parts, "Current date: "+now.Format("2006-01-02")+".")
+	}
+	if instructions != "" {
+		parts = append(parts, instructions)
+	}
+
+	valid := validMuseTools(tools)
+	if len(valid) > 0 {
+		parts = append(parts, renderMuseToolDefs(valid))
+	}
+	if !strings.Contains(strings.ToLower(instructions), "reasoning strength:") {
+		parts = append(parts, "Reasoning strength: 8.")
+	}
+	parts = append(parts, renderMuseValidRecipients(valid))
+	if forced != "" {
+		parts = append(parts, `For this request you MUST call the function "`+museEscHeader(forced)+`".`)
+	} else if required && len(valid) > 0 {
+		parts = append(parts, "For this request you MUST call at least one function.")
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// validMuseTools filters out entries that cannot be addressed by name.
+func validMuseTools(tools []toolDefinition) []toolDefinition {
+	out := make([]toolDefinition, 0, len(tools))
+	for _, t := range tools {
+		if strings.TrimSpace(t.Function.Name) != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// renderMuseToolDefs replicates the template's render_tool_defs for the
+// function tools the gateway receives.
+func renderMuseToolDefs(tools []toolDefinition) string {
+	var b strings.Builder
+	b.WriteString(`In this environment you have access to a set of tools you can use to answer the user's question.
+
+You can invoke a function by writing a "<atem:function_calls>" block like the following:
+<atem:function_calls>
+<atem:invoke name="$FUNCTION_NAME">
+<atem:parameter name="$PARAMETER_NAME">$PARAMETER_VALUE</atem:parameter>
+...
+</atem:invoke>
+</atem:function_calls>
+
+String and scalar parameters should be specified as is, while lists and objects should use JSON format. Note that spaces for string values are not stripped. The output is not expected to be valid XML and is parsed with regular expressions.
+Here are the functions available in JSONSchema format:`)
+	b.WriteString("\n// Tool metadata")
+	b.WriteString("\n{\"name\": \"\", \"description\": \"\"}")
+	b.WriteString("\n// Function schemas")
+	for _, t := range tools {
+		b.WriteString(museFnLine(t))
+	}
+	b.WriteString(`
+
+Here are examples of how to call functions in the tool set. To make parallel tool calls, emit each call as its own message (one tool call per message) in consecutive messages, as shown below:
+(If the tool namespace is not specified, invoke the function directly as ` + "`example_function_name_1`" + ` rather than ` + "`example_tool_name_1.example_function_name_1`" + `)
+
+to=example_tool_name_1.example_function_name_1
+
+<atem:function_calls>
+<atem:invoke name="example_tool_name_1.example_function_name_1">
+<atem:parameter name="example_parameter_1">value_1</atem:parameter>
+</atem:invoke>
+</atem:function_calls>
+
+to=example_tool_name_2.example_function_name_2
+
+<atem:function_calls>
+<atem:invoke name="example_tool_name_2.example_function_name_2">
+<atem:parameter name="example_parameter_2">This is the value for the second parameter
+that can span
+"multiple" lines</atem:parameter>
+<atem:parameter name="example_parameter_3">value_3</atem:parameter>
+</atem:invoke>
+</atem:function_calls>
+
+Tool Use Constraints:
+You can only invoke one tool call in a single message. To invoke multiple tools in parallel, emit them across separate messages in the same assistant turn, one per message.`)
+	return b.String()
+}
+
+func museJSONString(s string) string {
+	b, _ := json.Marshal(s)
+	return museEscape(string(b))
+}
+
+func museFnLine(t toolDefinition) string {
+	fn := t.Function
+	return "\n{\"name\": " + museJSONString(fn.Name) +
+		", \"description\": " + museJSONString(fn.Description) +
+		", \"parameters\": " + museParametersJSON(fn.Parameters) + "}"
+}
+
+// museParametersJSON mirrors the template's fn_line parameter normalization:
+// empty parameters become an empty object schema, and a missing
+// additionalProperties is added as false.
+func museParametersJSON(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return `{"type": "object", "properties": {}, "additionalProperties": false}`
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &obj); err == nil {
+		if len(obj) == 0 {
+			return `{"type": "object", "properties": {}, "additionalProperties": false}`
+		}
+		if _, ok := obj["additionalProperties"]; !ok && strings.HasSuffix(trimmed, "}") {
+			trimmed = strings.TrimSuffix(trimmed, "}") + `, "additionalProperties": false}`
+		}
+	}
+	return museEscape(trimmed)
+}
+
+// renderMuseValidRecipients replicates the template's valid-recipient block.
+func renderMuseValidRecipients(tools []toolDefinition) string {
+	var b strings.Builder
+	b.WriteString("Use the appropriate recipient for each message:\n\n")
+	b.WriteString("- \"self\": private reasoning and tool planning.\n")
+	b.WriteString("- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n")
+	if len(tools) > 0 {
+		b.WriteString("- \"tool\" or \"[tool name]\": the name of the tool to call.\n")
+	}
+	b.WriteString("- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n")
+	b.WriteString("\n# Valid recipients: \"self\", \"commentary\"")
+	if len(tools) > 0 {
+		b.WriteString(", \"[func_name] (e.g., " + museEscHeader(tools[0].Function.Name) + ")\"")
+	}
+	b.WriteString(", \"user\".")
+	return b.String()
+}
+
+// renderMuseChat renders a full OpenAI chat request through Muse's native
+// template. The first system/developer message supplies the instructions;
+// subsequent messages are rendered as channel messages with their tool-call
+// history intact.
+func renderMuseChat(messages []chatMessage, tools []toolDefinition, forced string, required bool, now time.Time) string {
+	instructions := ""
+	start := 0
+	if len(messages) > 0 && (messages[0].Role == "system" || messages[0].Role == "developer") {
+		instructions = messages[0].Content.text
+		start = 1
+	}
+	rest := messages[start:]
+
+	toolNames := make(map[string]string)
+	for _, m := range messages {
+		for _, tc := range m.ToolCalls {
+			if tc.ID != "" && tc.Function.Name != "" {
+				toolNames[tc.ID] = tc.Function.Name
+			}
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("<|begin_of_text|><|start|>system<|message|>")
+	b.WriteString(renderMuseSystemPrompt(instructions, tools, forced, required, now))
+	b.WriteString("<|eot|>")
+	for i, m := range rest {
+		end := "<|eot|>"
+		if i+1 < len(rest) && rest[i+1].Role == m.Role {
+			end = "<|eom|>"
+		}
+		b.WriteString(renderMuseMessage(m, end, toolNames))
+	}
+	b.WriteString("<|start|>assistant")
+	return b.String()
+}
+
+func renderMuseMessage(m chatMessage, endToken string, toolNames map[string]string) string {
+	var b strings.Builder
+	switch m.Role {
+	case "assistant":
+		reasoning := museEscape(m.reasoningText())
+		body := museEscape(m.Content.text)
+		if reasoning != "" {
+			b.WriteString("<|start|>assistant to=self<|message|>")
+			b.WriteString(reasoning)
+			b.WriteString("<|eom|>")
+		}
+		if len(m.ToolCalls) > 0 {
+			if body != "" {
+				b.WriteString("<|start|>assistant to=commentary<|message|>")
+				b.WriteString(body)
+				b.WriteString("<|eom|>")
+			}
+			for i, tc := range m.ToolCalls {
+				b.WriteString("<|start|>assistant to=")
+				b.WriteString(museEscHeader(tc.Function.Name))
+				b.WriteString("<|message|>")
+				b.WriteString(renderMuseAtem(tc))
+				if i == len(m.ToolCalls)-1 {
+					b.WriteString(endToken)
+				} else {
+					b.WriteString("<|eom|>")
+				}
+			}
+			return b.String()
+		}
+		if body != "" || reasoning == "" {
+			recipient := m.Recipient
+			if recipient == "" {
+				recipient = "user"
+			}
+			b.WriteString("<|start|>assistant to=")
+			b.WriteString(museEscHeader(recipient))
+			b.WriteString("<|message|>")
+			b.WriteString(body)
+			b.WriteString(endToken)
+		}
+	case "tool":
+		name := m.Name
+		if name == "" {
+			name = toolNames[m.ToolCallID]
+		}
+		if name == "" {
+			name = m.ToolCallID
+		}
+		if name == "" {
+			name = "unknown"
+		}
+		b.WriteString("<|start|>tool ")
+		b.WriteString(museEscHeader(name))
+		b.WriteString("<|message|><tool_output name=\"")
+		b.WriteString(museEscAttr(name))
+		b.WriteString("\">\n")
+		b.WriteString(museEscape(m.Content.text))
+		b.WriteString("\n</tool_output>")
+		b.WriteString(endToken)
+	case "system", "developer":
+		b.WriteString("<|start|>")
+		b.WriteString(m.Role)
+		b.WriteString("<|message|>")
+		b.WriteString(museEscape(m.Content.text))
+		b.WriteString(endToken)
+	default:
+		b.WriteString("<|start|>user<|message|>")
+		b.WriteString(museEscape(m.Content.text))
+		b.WriteString(endToken)
+	}
+	return b.String()
+}
+
+// museArg is one tool argument in the order it appeared in the JSON.
+type museArg struct {
+	name string
+	raw  json.RawMessage
+}
+
+func museOrderedArgs(argsJSON string) []museArg {
+	argsJSON = strings.TrimSpace(argsJSON)
+	if argsJSON == "" || argsJSON == "null" {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(argsJSON))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil
+	}
+	var out []museArg
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			break
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			break
+		}
+		out = append(out, museArg{name: key, raw: raw})
+	}
+	return out
+}
+
+// renderMuseAtem renders an OpenAI tool call as an atem function-call block.
+func renderMuseAtem(tc toolCall) string {
+	var b strings.Builder
+	b.WriteString("<atem:function_calls>\n<atem:invoke name=\"")
+	b.WriteString(museEscAttr(tc.Function.Name))
+	b.WriteString("\">\n")
+	for _, a := range museOrderedArgs(string(tc.Function.Arguments)) {
+		var v any
+		if err := json.Unmarshal(a.raw, &v); err != nil {
+			v = string(a.raw)
+		}
+		b.WriteString("<atem:parameter name=\"")
+		b.WriteString(museEscAttr(a.name))
+		b.WriteString("\">")
+		switch val := v.(type) {
+		case string:
+			b.WriteString(museEscape(val))
+		default:
+			raw, _ := json.Marshal(v)
+			b.WriteString(museEscape(string(raw)))
+		}
+		b.WriteString("</atem:parameter>\n")
+	}
+	b.WriteString("</atem:invoke>\n</atem:function_calls>")
+	return b.String()
+}
+
+// ---- Native output parsing ----
+
+var (
+	museHeaderRe = regexp.MustCompile(`(?s)(?:(?:<\|start\|>\s*)?assistant\s+)?to=([^\s<]+)<\|message\|>`)
+
+	museInvokeRe = regexp.MustCompile(`(?s)<atem:invoke\s+[^>]*?name\s*=\s*"([^"]+)"[^>]*>(.*?)</atem:invoke>`)
+
+	museFunctionRe = regexp.MustCompile(`(?s)<function\s+[^>]*?name\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>(.*?)</function>`)
+
+	museParamRe = regexp.MustCompile(`(?s)<(?:atem:)?parameter\s+name\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>(.*?)</(?:atem:)?parameter>`)
+)
+
+type museMessage struct {
+	recipient string
+	body      string
+}
+
+func splitMuseMessages(raw string) []museMessage {
+	idx := museHeaderRe.FindAllStringSubmatchIndex(raw, -1)
+	if len(idx) == 0 {
+		return nil
+	}
+	out := make([]museMessage, 0, len(idx))
+	for i, m := range idx {
+		start := m[1]
+		end := len(raw)
+		if i+1 < len(idx) {
+			end = idx[i+1][0]
+		}
+		out = append(out, museMessage{
+			recipient: raw[m[2]:m[3]],
+			body:      raw[start:end],
+		})
+	}
+	return out
+}
+
+func museIsSpecialRecipient(lower string) bool {
+	switch lower {
+	case "self", "commentary", "user":
+		return true
+	}
+	return false
+}
+
+// museShouldStop tells the generation callback whether the model has moved on
+// to a non-tool channel after emitting a tool call. Stopping there prevents the
+// model from continuing to "wait" for a tool result inside the same turn.
+func museShouldStop(raw string) bool {
+	msgs := splitMuseMessages(raw)
+	sawTool := false
+	for _, msg := range msgs {
+		lower := strings.ToLower(msg.recipient)
+		isTool := !museIsSpecialRecipient(lower)
+		if isTool {
+			sawTool = true
+			continue
+		}
+		if sawTool {
+			return true
+		}
+	}
+	return false
+}
+
+// parseMuseOutput converts the model's channel output into OpenAI content and
+// tool calls. allowCalls is false when no tools were offered (or tool_choice
+// was "none"), in which case tool-channel text is dropped.
+func parseMuseOutput(raw string, tools []toolDefinition, allowCalls bool) (string, []toolCall) {
+	msgs := splitMuseMessages(raw)
+	if len(msgs) == 0 {
+		content := strings.TrimSpace(museStripControl(raw))
+		if allowCalls && strings.Contains(raw, "<tool_call>") {
+			if calls := parseToolCalls(content); len(calls) > 0 {
+				return stripToolCalls(content), calls
+			}
+		}
+		return content, nil
+	}
+
+	schemas := museToolParamTypes(tools)
+	var (
+		parts   []string
+		calls   []toolCall
+		sawTool bool
+	)
+	for _, msg := range msgs {
+		lower := strings.ToLower(msg.recipient)
+		isTool := !museIsSpecialRecipient(lower)
+		if sawTool && !isTool {
+			break // the turn ended; ignore anything the model continued with
+		}
+		if isTool {
+			if !allowCalls {
+				sawTool = true
+				continue
+			}
+			body := museStripControl(msg.body)
+			parsed := parseMuseToolCalls(msg.recipient, body, schemas)
+			if len(parsed) > 0 {
+				calls = append(calls, parsed...)
+				sawTool = true
+				continue
+			}
+			// An unparseable tool message is still better surfaced as text than
+			// silently dropped.
+			if text := strings.TrimSpace(body); text != "" {
+				parts = append(parts, text)
+			}
+			continue
+		}
+		if lower == "self" {
+			continue
+		}
+		if text := strings.TrimSpace(museStripControl(msg.body)); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n\n")), calls
+}
+
+// museToolParamTypes maps tool name -> parameter name -> JSON Schema type.
+func museToolParamTypes(tools []toolDefinition) map[string]map[string]string {
+	out := make(map[string]map[string]string, len(tools))
+	for _, t := range tools {
+		name := t.Function.Name
+		if name == "" {
+			continue
+		}
+		props := map[string]string{}
+		var schema struct {
+			Properties map[string]struct {
+				Type  any `json:"type"`
+				AnyOf []struct {
+					Type string `json:"type"`
+				} `json:"anyOf"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(t.Function.Parameters, &schema); err == nil {
+			for pname, p := range schema.Properties {
+				typ := ""
+				switch v := p.Type.(type) {
+				case string:
+					typ = v
+				case []any:
+					if len(v) > 0 {
+						if s, ok := v[0].(string); ok {
+							typ = s
+						}
+					}
+				}
+				if typ == "" && len(p.AnyOf) > 0 {
+					typ = p.AnyOf[0].Type
+				}
+				if typ != "" {
+					props[pname] = strings.ToLower(typ)
+				}
+			}
+		}
+		out[name] = props
+	}
+	return out
+}
+
+// parseMuseToolCalls parses the body of one "to=<tool>" channel message. It
+// accepts the template's <atem:function_calls>/<atem:invoke> blocks, a bare
+// <function name=...> block, and parameter-only output (the checkpoint
+// sometimes omits the wrapper).
+func parseMuseToolCalls(recipient, body string, schemas map[string]map[string]string) []toolCall {
+	body = museStripControl(body)
+	type invocation struct {
+		name  string
+		inner string
+	}
+	var invocations []invocation
+	for _, m := range museInvokeRe.FindAllStringSubmatch(body, -1) {
+		invocations = append(invocations, invocation{name: m[1], inner: m[2]})
+	}
+	if len(invocations) == 0 {
+		for _, m := range museFunctionRe.FindAllStringSubmatch(body, -1) {
+			name := m[1]
+			if name == "" {
+				name = m[2]
+			}
+			if name == "" {
+				name = m[3]
+			}
+			invocations = append(invocations, invocation{name: name, inner: m[4]})
+		}
+	}
+	if len(invocations) == 0 {
+		invocations = append(invocations, invocation{name: recipient, inner: body})
+	}
+
+	var calls []toolCall
+	for _, inv := range invocations {
+		name := inv.name
+		if name == "" {
+			name = recipient
+		}
+		args := parseMuseArgs(inv.inner, name, schemas)
+		calls = append(calls, toolCall{
+			ID:       newID("call"),
+			Type:     "function",
+			Function: functionCall{Name: name, Arguments: argString(args)},
+		})
+	}
+	return calls
+}
+
+func parseMuseArgs(inner, toolName string, schemas map[string]map[string]string) string {
+	props := schemas[toolName]
+	var (
+		params []struct {
+			name  string
+			value string
+		}
+	)
+	for _, m := range museParamRe.FindAllStringSubmatch(inner, -1) {
+		name := m[1]
+		if name == "" {
+			name = m[2]
+		}
+		params = append(params, struct {
+			name  string
+			value string
+		}{name: name, value: museStripControl(m[3])})
+	}
+
+	if len(params) == 0 {
+		if raw, _, ok := firstCompleteJSON(strings.TrimSpace(inner)); ok {
+			if strings.HasPrefix(strings.TrimSpace(raw), "{") {
+				return raw
+			}
+		}
+		return "{}"
+	}
+
+	// Some checkpoints emit a single {"arguments": {...}} parameter. Treat that
+	// as the argument object itself when the schema has no such property.
+	if len(params) == 1 && params[0].name == "arguments" {
+		if _, defined := props["arguments"]; !defined {
+			trimmed := strings.TrimSpace(params[0].value)
+			if strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
+				return trimmed
+			}
+		}
+	}
+
+	args := make(map[string]any, len(params))
+	for _, p := range params {
+		args[p.name] = museConvertParam(p.value, props[p.name])
+	}
+	if len(args) == 0 {
+		return "{}"
+	}
+	// Sort keys for deterministic output in tests and logs.
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	ordered := make(map[string]any, len(args))
+	for _, k := range keys {
+		ordered[k] = args[k]
+	}
+	raw, err := json.Marshal(ordered)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
+}
+
+func museConvertParam(value, schemaType string) any {
+	trimmed := strings.TrimSpace(value)
+	switch schemaType {
+	case "integer", "number", "boolean", "object", "array", "null":
+		var v any
+		if err := json.Unmarshal([]byte(trimmed), &v); err == nil {
+			return v
+		}
+		return value
+	case "string":
+		return value
+	}
+	// No schema: keep strings as strings; only unwrap obvious JSON containers.
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		var v any
+		if err := json.Unmarshal([]byte(trimmed), &v); err == nil {
+			return v
+		}
+	}
+	return value
+}
+
+// isMuseModel reports whether the request targets a Muse-Glimmer checkpoint.
+// The config architecture is authoritative; the id prefix is a fallback for
+// hand-built configs that omit architecture.
+func (s *Server) isMuseModel(modelID string) bool {
+	if rm, ok := s.mgr.ModelByID(modelID); ok && strings.EqualFold(rm.Architecture, museArchitecture) {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(modelID), museArchitecture)
+}

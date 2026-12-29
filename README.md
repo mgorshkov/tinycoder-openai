@@ -177,7 +177,9 @@ which carries no `code` field. Ordinary streaming requests preflight the prompt
 only when the model is already resident and idle, so a cold or busy stream
 surfaces the same refusal as an SSE `error` event (OpenAI-shaped on the OpenAI-compatible
 streams, Anthropic-shaped on `/v1/messages`) rather than an empty success with
-`finish_reason: "stop"`.
+`finish_reason: "stop"`. Even when a cold stream skips the gateway preflight,
+the native engine counts the rendered prompt before entering its forward pass,
+so an over-window prompt is refused before any prefill work.
 
 Roo Code's context-condensing call is the exception: its client-side context
 window can be larger than the served model's, so the gateway recognizes Roo's
@@ -444,6 +446,14 @@ calls are elicited through a text protocol (`<tool_call>{json}</tool_call>`)
 described in a system message, and parsed back into structured `tool_calls`.
 This works with any instruction-following chat model but, as a text protocol, is
 best-effort: it depends on the model obeying the instructions.
+
+Muse-Glimmer is handled natively instead: the gateway renders its
+channel/recipient chat template with the supplied tool definitions, and
+translates the model's `to=<tool>` / `<atem:function_calls>` output back into
+OpenAI `tool_calls`. Private `to=self` reasoning and channel markers are not
+returned as content; user-visible `to=commentary` and final `to=user` messages
+become the assistant content. Multi-turn assistant `tool_calls` and `tool`
+results are rendered back through the same native template.
 
 - `tool_choice`: `"auto"` (default), `"none"`, `"required"`, or
   `{"type":"function","function":{"name":"..."}}`.
