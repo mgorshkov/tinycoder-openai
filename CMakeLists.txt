@@ -40,7 +40,7 @@ set(ENABLE_AMX "Enable AMX in the inference core (Sapphire Rapids+ only)" CACHE 
 # or development builds.
 set(TINYCODER_INFERENCE_REPOSITORY "https://github.com/mgorshkov/tinycoder-inference.git"
     CACHE STRING "Git repository for tinycoder-inference")
-set(TINYCODER_INFERENCE_TAG "b580758814763b3280efd8ff9b3a639052d7be58"
+set(TINYCODER_INFERENCE_TAG "3a72d8ae6da5ce4438fc20e9bd85a1e73b683af9"
     CACHE STRING "Git tag/branch/commit for tinycoder-inference")
 set(TINYCODER_INFERENCE_SOURCE_DIR ""
     CACHE PATH "Local tinycoder-inference checkout (bypasses FetchContent)")
