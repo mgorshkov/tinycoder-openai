@@ -106,7 +106,11 @@ else()
     # revision resolves reliably.
     message(STATUS "tinycoder-openai: fetching tinycoder-inference from ${TINYCODER_INFERENCE_REPOSITORY}@${TINYCODER_INFERENCE_TAG}")
     set(_tc_inference_shallow TRUE)
-    if(TINYCODER_INFERENCE_TAG MATCHES "^[0-9a-fA-F]{40}$")
+    # CMake's regex engine does not implement the {40} repetition, so the old
+    # single-regex test never matched and GIT_SHALLOW stayed on for full commit
+    # hashes.  Check the length and the character class separately instead.
+    string(LENGTH "${TINYCODER_INFERENCE_TAG}" _tc_inference_tag_len)
+    if(_tc_inference_tag_len EQUAL 40 AND TINYCODER_INFERENCE_TAG MATCHES "^[0-9a-fA-F]+$")
         set(_tc_inference_shallow FALSE)
     endif()
     FetchContent_Declare(
