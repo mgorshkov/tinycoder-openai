@@ -107,6 +107,9 @@ type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	// StopReason is set by engines that know why generation ended:
+	// "length" (max tokens), "stop" (EOS or caller stop), or "error".
+	StopReason string `json:"-"`
 }
 
 // GenerateResult is the aggregate result of a Generate call.

@@ -48,6 +48,10 @@ type genCtx struct {
 	// tokens counts emitted tokens so the request goroutine can report partial
 	// usage when a generation ends early (abort / no-token / hard timeout).
 	tokens atomic.Int32
+
+	// stopReason is written by the engine worker before close(done) and read by
+	// finalize after <-done; the channel provides the happens-before edge.
+	stopReason string
 }
 
 // newGenCtx builds the per-call state, seeding the activity clock so a hung
