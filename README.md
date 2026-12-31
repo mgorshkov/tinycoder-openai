@@ -205,9 +205,12 @@ Muse-Glimmer formats are registered: the official Q4_K GGUF
 (`muse-glimmer-1.5-30b-packed`, requantized to Q4_K at load). Their registry
 entries request the default 256K window; the engine's Muse auto window is 2,048
 tokens, and an explicit request above 2,048 activates its two-card split (up to
-1M). With `dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` beside the GGUF, the
-DFlash-2 drafter is auto-selected; `TINYCODER_SPEC_DRAFTER=ngram` reproduces
-the faster published base row.
+1M). The default/Auto drafter is the n-gram suffix lookup; the DFlash-2 drafter
+is opt-in via `TINYCODER_SPEC_DRAFTER=dflash` (requiring
+`dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` beside the GGUF) and is never
+prebuilt in Auto mode. `TINYCODER_SPEC=0` disables speculative decoding and
+reproduces the base row; `TINYCODER_SPEC_DRAFTER=ngram` selects n-gram
+explicitly.
 
 ### Health and readiness
 
