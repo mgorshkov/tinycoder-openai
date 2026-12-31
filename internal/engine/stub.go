@@ -109,8 +109,10 @@ func (s *Stub) Generate(ctx context.Context, req GenerateRequest, onToken TokenF
 	usage.PromptTokens = promptTokens
 
 	words := strings.Fields(reply)
+	usage.StopReason = "stop"
 	if req.MaxTokens > 0 && len(words) > req.MaxTokens {
 		words = words[:req.MaxTokens]
+		usage.StopReason = "length"
 	}
 	for i, w := range words {
 		select {

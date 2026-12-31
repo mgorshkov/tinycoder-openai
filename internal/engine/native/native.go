@@ -291,8 +291,18 @@ func (e *Engine) Generate(ctx context.Context, req engine.GenerateRequest, onTok
 			C.uint32_t(req.Seed), cb, abort, C.uintptr_t(h),
 		)
 		status, statusMsg := e.lastGenerateStatus()
+		gc.stopReason = "stop"
 		switch status {
+		case C.TC_STOP_MAX_TOKENS:
+			gc.stopReason = "length"
+			if rc >= 0 {
+				generated = int(rc)
+			} else {
+				generated = int(gc.tokens.Load())
+			}
+			return
 		case C.TC_STOP_ERROR:
+			gc.stopReason = "error"
 			if statusMsg == "" {
 				statusMsg = lastError()
 			}
@@ -317,6 +327,7 @@ func (e *Engine) Generate(ctx context.Context, req engine.GenerateRequest, onTok
 			genErr = fmt.Errorf("generate: %s", statusMsg)
 			return
 		case C.TC_STOP_CONTEXT_FULL:
+			gc.stopReason = "length"
 			generated = int(gc.tokens.Load())
 			genErr = fmt.Errorf("%w: context window exhausted", engine.ErrContextLength)
 			return
@@ -330,6 +341,7 @@ func (e *Engine) Generate(ctx context.Context, req engine.GenerateRequest, onTok
 				generated = int(gc.tokens.Load())
 				return
 			}
+			gc.stopReason = "error"
 			genErr = fmt.Errorf("generate: %s", lastError())
 			return
 		}
@@ -350,6 +362,7 @@ func (e *Engine) Generate(ctx context.Context, req engine.GenerateRequest, onTok
 	finalize := func() (engine.Usage, error) {
 		usage.CompletionTokens = generated
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		usage.StopReason = gc.stopReason
 		switch {
 		case genErr != nil:
 			return usage, genErr

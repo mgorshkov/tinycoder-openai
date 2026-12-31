@@ -24,20 +24,20 @@ const museArchitecture = "muse-glimmer"
 // museControlReplacer removes the model's framing tokens from user-visible text.
 // Unknown <|...|> sequences are left alone: they can legitimately be part of
 // source code or a tool argument.
-var museControlReplacer = strings.NewReplacer(
-	"<|begin_of_text|>", "",
-	"<|end_of_text|>", "",
-	"<|finetune_right_pad|>", "",
-	"<|start|>", "",
-	"<|message|>", "",
-	"<|eom|>", "",
-	"<|eot|>", "",
-	"<|image_start|>", "",
-	"<|image_end|>", "",
-	"<|vid_start|>", "",
-	"<|vid_end|>", "",
-	"<|vid_frame_separator|>", "",
-)
+var museControlTokens = []string{
+	"<|begin_of_text|>", "<|end_of_text|>", "<|finetune_right_pad|>",
+	"<|start|>", "<|message|>", "<|eom|>", "<|eot|>",
+	"<|image_start|>", "<|image_end|>", "<|vid_start|>", "<|vid_end|>",
+	"<|vid_frame_separator|>",
+}
+
+var museControlReplacer = func() *strings.Replacer {
+	pairs := make([]string, 0, len(museControlTokens)*2)
+	for _, token := range museControlTokens {
+		pairs = append(pairs, token, "")
+	}
+	return strings.NewReplacer(pairs...)
+}()
 
 func museStripControl(s string) string {
 	return museControlReplacer.Replace(s)
@@ -469,15 +469,70 @@ func museShouldStop(raw string) bool {
 	return false
 }
 
+// museConfirmedContent returns the user-visible prefix that can be streamed
+// from a partial Muse channel stream. It emits only user/commentary text,
+// skips the self (reasoning) channel, and stops at the first tool channel. The
+// last message is truncated before a channel end/start marker and before any
+// partial control token, so a fragment that is still arriving is never shown.
+func museConfirmedContent(raw string) string {
+	msgs := splitMuseMessages(raw)
+	if len(msgs) == 0 {
+		return ""
+	}
+	var parts []string
+	for i, msg := range msgs {
+		lower := strings.ToLower(msg.recipient)
+		if !museIsSpecialRecipient(lower) {
+			break // tool channels are held for the final parse
+		}
+		if lower == "self" {
+			continue
+		}
+		body := msg.body
+		if i == len(msgs)-1 {
+			body = museConfirmedBody(body)
+		}
+		if text := strings.TrimSpace(museStripControl(body)); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n\n"))
+}
+
+func museConfirmedBody(body string) string {
+	cut := len(body)
+	for _, marker := range []string{"<|eot|>", "<|eom|>", "<|start|>"} {
+		if i := strings.Index(body, marker); i >= 0 && i < cut {
+			cut = i
+		}
+	}
+	return museSafeControlTail(body[:cut])
+}
+
+func museSafeControlTail(text string) string {
+	i := strings.LastIndex(text, "<|")
+	if i < 0 {
+		return text
+	}
+	tail := text[i:]
+	for _, token := range museControlTokens {
+		if len(tail) < len(token) && strings.HasPrefix(token, tail) {
+			return text[:i]
+		}
+	}
+	return text
+}
+
 // parseMuseOutput converts the model's channel output into OpenAI content and
 // tool calls. allowCalls is false when no tools were offered (or tool_choice
 // was "none"), in which case tool-channel text is dropped.
-func parseMuseOutput(raw string, tools []toolDefinition, allowCalls bool) (string, []toolCall) {
+func parseMuseOutput(raw string, tools []toolDefinition, allowCalls bool, forced string) (string, []toolCall) {
 	msgs := splitMuseMessages(raw)
 	if len(msgs) == 0 {
 		content := strings.TrimSpace(museStripControl(raw))
 		if allowCalls && strings.Contains(raw, "<tool_call>") {
-			if calls := parseToolCalls(content); len(calls) > 0 {
+			if calls := parseToolCalls(content); len(calls) > 0 &&
+				museToolCallsAllowed(calls, tools, forced) {
 				return stripToolCalls(content), calls
 			}
 		}
@@ -503,7 +558,7 @@ func parseMuseOutput(raw string, tools []toolDefinition, allowCalls bool) (strin
 			}
 			body := museStripControl(msg.body)
 			parsed := parseMuseToolCalls(msg.recipient, body, schemas)
-			if len(parsed) > 0 {
+			if len(parsed) > 0 && museToolCallsAllowed(parsed, tools, forced) {
 				calls = append(calls, parsed...)
 				sawTool = true
 				continue
@@ -604,7 +659,13 @@ func parseMuseToolCalls(recipient, body string, schemas map[string]map[string]st
 		if name == "" {
 			name = recipient
 		}
-		args := parseMuseArgs(inv.inner, name, schemas)
+		if _, allowed := schemas[name]; !allowed {
+			continue
+		}
+		args, ok := parseMuseArgs(inv.inner, name, schemas)
+		if !ok {
+			continue
+		}
 		calls = append(calls, toolCall{
 			ID:       newID("call"),
 			Type:     "function",
@@ -614,7 +675,148 @@ func parseMuseToolCalls(recipient, body string, schemas map[string]map[string]st
 	return calls
 }
 
-func parseMuseArgs(inner, toolName string, schemas map[string]map[string]string) string {
+// museToolCallsAllowed enforces the request's tool list and tool_choice before
+// any parsed call reaches the client.  The client decides whether to execute
+// the call, so a name the client did not offer (or was not forced to use) must
+// never be surfaced as a tool_call.
+func museToolCallsAllowed(calls []toolCall, tools []toolDefinition, forced string) bool {
+	for _, call := range calls {
+		name := call.Function.Name
+		if forced != "" && name != forced {
+			return false
+		}
+		var def *toolDefinition
+		for i := range tools {
+			if strings.TrimSpace(tools[i].Function.Name) == name {
+				def = &tools[i]
+				break
+			}
+		}
+		if def == nil {
+			return false
+		}
+		if !museArgumentsValid(string(call.Function.Arguments), def.Function.Parameters) {
+			return false
+		}
+	}
+	return len(calls) > 0
+}
+
+// museArgumentsValid checks that the emitted argument object is complete JSON
+// and satisfies the tool schema's required list, declared properties, and
+// top-level types.  A truncated object or a missing required parameter must
+// not turn into an empty "{}" call.
+func museArgumentsValid(argJSON string, parameters json.RawMessage) bool {
+	if strings.TrimSpace(argJSON) == "" || !json.Valid([]byte(argJSON)) {
+		return false
+	}
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(argJSON), &args); err != nil {
+		return false
+	}
+	if len(parameters) == 0 {
+		return true
+	}
+	var schema struct {
+		Required             []string                   `json:"required"`
+		Properties           map[string]json.RawMessage `json:"properties"`
+		AdditionalProperties *bool                      `json:"additionalProperties"`
+	}
+	if err := json.Unmarshal(parameters, &schema); err != nil {
+		return false
+	}
+	for _, name := range schema.Required {
+		if _, ok := args[name]; !ok {
+			return false
+		}
+	}
+	for name, value := range args {
+		prop, declared := schema.Properties[name]
+		if !declared {
+			if schema.AdditionalProperties != nil && !*schema.AdditionalProperties {
+				return false
+			}
+			continue
+		}
+		if !museJSONMatchesSchema(value, prop) {
+			return false
+		}
+	}
+	return true
+}
+
+func museJSONMatchesSchema(value json.RawMessage, schema json.RawMessage) bool {
+	var prop struct {
+		Type  any               `json:"type"`
+		AnyOf []json.RawMessage `json:"anyOf"`
+		OneOf []json.RawMessage `json:"oneOf"`
+	}
+	if err := json.Unmarshal(schema, &prop); err != nil {
+		return false
+	}
+	if len(prop.AnyOf) > 0 {
+		for _, alt := range prop.AnyOf {
+			if museJSONMatchesSchema(value, alt) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(prop.OneOf) > 0 {
+		for _, alt := range prop.OneOf {
+			if museJSONMatchesSchema(value, alt) {
+				return true
+			}
+		}
+		return false
+	}
+	var types []string
+	switch t := prop.Type.(type) {
+	case string:
+		types = []string{strings.ToLower(t)}
+	case []any:
+		for _, v := range t {
+			if s, ok := v.(string); ok {
+				types = append(types, strings.ToLower(s))
+			}
+		}
+	}
+	if len(types) == 0 {
+		return true
+	}
+	name, integer := museJSONValueType(value)
+	for _, want := range types {
+		if want == name || (want == "number" && name == "number") ||
+			(want == "integer" && integer) || (want == "number" && integer) {
+			return true
+		}
+	}
+	return false
+}
+
+func museJSONValueType(value json.RawMessage) (string, bool) {
+	var v any
+	if err := json.Unmarshal(value, &v); err != nil {
+		return "", false
+	}
+	switch x := v.(type) {
+	case nil:
+		return "null", false
+	case string:
+		return "string", false
+	case bool:
+		return "boolean", false
+	case []any:
+		return "array", false
+	case map[string]any:
+		return "object", false
+	case float64:
+		return "number", x == float64(int64(x))
+	}
+	return "", false
+}
+
+func parseMuseArgs(inner, toolName string, schemas map[string]map[string]string) (string, bool) {
 	props := schemas[toolName]
 	var (
 		params []struct {
@@ -634,12 +836,14 @@ func parseMuseArgs(inner, toolName string, schemas map[string]map[string]string)
 	}
 
 	if len(params) == 0 {
-		if raw, _, ok := firstCompleteJSON(strings.TrimSpace(inner)); ok {
-			if strings.HasPrefix(strings.TrimSpace(raw), "{") {
-				return raw
-			}
+		trimmed := strings.TrimSpace(inner)
+		if trimmed == "" {
+			return "{}", true
 		}
-		return "{}"
+		if raw, _, ok := firstCompleteJSON(trimmed); ok && strings.HasPrefix(raw, "{") {
+			return raw, true
+		}
+		return "", false
 	}
 
 	// Some checkpoints emit a single {"arguments": {...}} parameter. Treat that
@@ -648,7 +852,7 @@ func parseMuseArgs(inner, toolName string, schemas map[string]map[string]string)
 		if _, defined := props["arguments"]; !defined {
 			trimmed := strings.TrimSpace(params[0].value)
 			if strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
-				return trimmed
+				return trimmed, true
 			}
 		}
 	}
@@ -658,7 +862,7 @@ func parseMuseArgs(inner, toolName string, schemas map[string]map[string]string)
 		args[p.name] = museConvertParam(p.value, props[p.name])
 	}
 	if len(args) == 0 {
-		return "{}"
+		return "{}", true
 	}
 	// Sort keys for deterministic output in tests and logs.
 	keys := make([]string, 0, len(args))
@@ -672,9 +876,9 @@ func parseMuseArgs(inner, toolName string, schemas map[string]map[string]string)
 	}
 	raw, err := json.Marshal(ordered)
 	if err != nil {
-		return "{}"
+		return "", false
 	}
-	return string(raw)
+	return string(raw), true
 }
 
 func museConvertParam(value, schemaType string) any {
@@ -740,15 +944,14 @@ func museIsTrailingContextNotice(text string) bool {
 	return false
 }
 
-// museLatestUserPromptStart finds the real user prompt at the head of the
-// trailing run of user-role messages. It ignores runtime/time notices appended
-// after the prompt and compaction checkpoints before it. If the request does
-// not end in user-role messages (for example it ends in tool results), it
-// returns false and the caller keeps the existing tool-group floor.
+// museLatestUserPromptStart finds the current real user prompt. It walks past
+// runtime/time notices and past the assistant/tool chain of the current turn,
+// so a request that ends in tool results still keeps the question that started
+// the chain. Older history before that prompt may be dropped.
 func museLatestUserPromptStart(messages []chatMessage, firstKept int) (int, bool) {
 	for i := len(messages) - 1; i >= firstKept; i-- {
 		if messages[i].Role != "user" {
-			return 0, false
+			continue
 		}
 		if !museIsTrailingContextNotice(messages[i].Content.text) {
 			return i, true
@@ -763,14 +966,26 @@ func museLatestUserPromptStart(messages []chatMessage, firstKept int) (int, bool
 // prompt together with the harness runtime notices that follow it, or the
 // latest tool call/result group when the request ends in a tool result. The
 // returned trimmed slice is the message list that was rendered.
-func renderMuseChatBounded(messages []chatMessage, tools []toolDefinition, forced string, required bool, now time.Time, budgetTokens int) (string, []chatMessage, int, int) {
+func renderMuseChatBounded(messages []chatMessage, tools []toolDefinition, forced string, required bool, now time.Time, budgetTokens int, tokenCount func(string) (int, error)) (string, []chatMessage, int, int) {
 	full := renderMuseChat(messages, tools, forced, required, now)
 	originalChars := len(full)
 	if budgetTokens <= 0 || len(messages) == 0 {
 		return full, messages, 0, originalChars
 	}
 	budgetChars := budgetTokens * museApproxCharsPerToken
-	if originalChars <= budgetChars {
+	// Count with the engine's tokenizer when it is available. The character
+	// estimate stays as the fallback so the pure renderer and tests can run
+	// without a model; Russian and other non-ASCII prompts differ sharply from
+	// the 4-bytes-per-token assumption.
+	fits := func(rendered string) bool {
+		if tokenCount != nil {
+			if n, err := tokenCount(rendered); err == nil {
+				return n <= budgetTokens
+			}
+		}
+		return len(rendered) <= budgetChars
+	}
+	if fits(full) {
 		return full, messages, 0, originalChars
 	}
 
@@ -821,7 +1036,7 @@ func renderMuseChatBounded(messages []chatMessage, tools []toolDefinition, force
 		}
 		candidate = append(candidate, messages[start:]...)
 		rendered := renderMuseChat(candidate, tools, forced, required, now)
-		if len(rendered) <= budgetChars {
+		if fits(rendered) {
 			return rendered, candidate, dropped, originalChars
 		}
 	}

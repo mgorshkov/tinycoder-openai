@@ -165,15 +165,28 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 			}
 		}
 	}
+	// One request context bounds request handling, the prompt-window preflight
+	// and generation (including streaming). Cancellation is cooperative: a
+	// native model load is a blocking C call that does not honor it. Create it
+	// before the Muse trim so the trim can use the engine tokenizer.
+	ctx, cancel := s.requestContext(r)
+	defer cancel()
+
 	if muse {
 		// The engine's generic Muse framing has no tool definitions and uses a
 		// single assistant->user channel for history. Render the model's real
 		// template here and let the engine tokenize the resulting raw prompt.
 		// A long harness history is trimmed to the configured prompt budget so
-		// prefill completes inside typical client stream-idle windows.
+		// prefill completes inside typical client stream-idle windows. Count
+		// tokens with the engine's tokenizer rather than UTF-8 byte length.
 		now := time.Now()
+		tokenCount := func(rendered string) (int, error) {
+			n, _, err := s.mgr.PromptTokens(ctx, modelID, engine.GenerateRequest{Prompt: rendered})
+			return n, err
+		}
 		prompt, kept, dropped, originalChars := renderMuseChatBounded(
-			req.Chat, museTools, museForced, museRequired, now, s.cfg.MusePromptTokenBudget)
+			req.Chat, museTools, museForced, museRequired, now, s.cfg.MusePromptTokenBudget,
+			tokenCount)
 		if dropped > 0 {
 			s.log.Warn("trimmed Muse chat history to prompt budget",
 				"model", modelID,
@@ -181,17 +194,12 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 				"kept_messages", len(kept),
 				"original_prompt_chars", originalChars,
 				"final_prompt_chars", len(prompt),
-				"budget_tokens", s.cfg.MusePromptTokenBudget)
+				"budget_tokens", s.cfg.MusePromptTokenBudget,
+				"token_counted", true)
 		}
 		genReq.Prompt = prompt
 		genReq.Messages = nil
 	}
-
-	// One request context bounds request handling, the prompt-window preflight
-	// and generation (including streaming). Cancellation is cooperative: a
-	// native model load is a blocking C call that does not honor it.
-	ctx, cancel := s.requestContext(r)
-	defer cancel()
 
 	// Reject a prompt that cannot fit the model's window before opening any
 	// stream. Ordinary streaming requests are only preflighted when the model
@@ -206,7 +214,7 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 	if req.Stream {
 		if isChat {
 			if muse {
-				s.streamChatMuse(w, ctx, modelID, genReq, includeUsage, museTools)
+				s.streamChatMuse(w, ctx, modelID, genReq, includeUsage, museTools, museForced)
 			} else {
 				s.streamChat(w, ctx, modelID, genReq, includeUsage, parseTools)
 			}
@@ -234,11 +242,8 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 
 	if isChat {
 		if muse {
-			content, calls := parseMuseOutput(b.String(), museTools, len(museTools) > 0)
-			finish := "stop"
-			if len(calls) > 0 {
-				finish = "tool_calls"
-			}
+			content, calls := parseMuseOutput(b.String(), museTools, len(museTools) > 0, museForced)
+			finish := finishReason(usage, len(calls) > 0)
 			writeJSON(w, http.StatusOK, chatResponse{
 				ID:      newID("chatcmpl"),
 				Object:  "chat.completion",
@@ -284,7 +289,7 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 			Choices: []chatChoice{{
 				Index:        0,
 				Message:      chatMessage{Role: "assistant", Content: messageContent{text: text}},
-				FinishReason: "stop",
+				FinishReason: finishReason(usage, false),
 			}},
 			Usage: toUsageDTO(usage),
 		})
@@ -298,10 +303,22 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, chatRe
 		Choices: []completionChoice{{
 			Index:        0,
 			Text:         b.String(),
-			FinishReason: "stop",
+			FinishReason: finishReason(usage, false),
 		}},
 		Usage: toUsageDTO(usage),
 	})
+}
+
+// finishReason maps the engine's terminal reason into the OpenAI finish reason.
+// A request that hit max_tokens must not be reported as a natural stop.
+func finishReason(usage engine.Usage, hasToolCalls bool) string {
+	if hasToolCalls {
+		return "tool_calls"
+	}
+	if usage.StopReason == "length" {
+		return "length"
+	}
+	return "stop"
 }
 
 // resolveModelID applies the request's model id (defaulting to the only
@@ -624,7 +641,7 @@ func (s *Server) streamChat(w http.ResponseWriter, ctx context.Context, modelID 
 	// after [DONE].
 	stopHB()
 
-	finish := "stop"
+	finish := finishReason(usage, false)
 	if parseTools {
 		if calls, _ := parseToolCallsAt(acc.String(), false); len(calls) > emittedCalls {
 			emitToolCallDeltasFrom(sw, id, modelID, calls, emittedCalls)
@@ -657,12 +674,11 @@ func (s *Server) streamChat(w http.ResponseWriter, ctx context.Context, modelID 
 	sw.writeDone()
 }
 
-// streamChatMuse serves a Muse-Glimmer chat stream. The model's native channel
-// protocol has to be parsed as a whole before it can be translated into OpenAI
-// content/tool_calls, so tokens are buffered while generation runs and the
-// normalized result is emitted when it finishes (or as soon as a tool call is
-// complete).
-func (s *Server) streamChatMuse(w http.ResponseWriter, ctx context.Context, modelID string, req engine.GenerateRequest, includeUsage bool, tools []toolDefinition) {
+// streamChatMuse serves a Muse-Glimmer chat stream. The native channel protocol
+// is still parsed as a whole for tool calls, but confirmed user-visible text is
+// emitted as it arrives; self/reasoning and tool channels, partial control
+// markers, and arguments are held until they are complete.
+func (s *Server) streamChatMuse(w http.ResponseWriter, ctx context.Context, modelID string, req engine.GenerateRequest, includeUsage bool, tools []toolDefinition, forced string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported", "server_error", "")
@@ -679,9 +695,20 @@ func (s *Server) streamChatMuse(w http.ResponseWriter, ctx context.Context, mode
 		Choices: []chatChoiceDelta{{Index: 0, Delta: delta{Role: "assistant"}}},
 	})
 
-	var acc strings.Builder
+	var (
+		acc     strings.Builder
+		emitted string
+	)
 	usage, genErr := s.mgr.Generate(ctx, modelID, req, func(t engine.Token) bool {
 		acc.WriteString(t.Text)
+		confirmed := museConfirmedContent(acc.String())
+		if strings.HasPrefix(confirmed, emitted) && len(confirmed) > len(emitted) {
+			sw.write(chatChunk{
+				ID: id, Object: "chat.completion.chunk", Created: nowUnix(), Model: modelID,
+				Choices: []chatChoiceDelta{{Index: 0, Delta: delta{Content: confirmed[len(emitted):]}}},
+			})
+			emitted = confirmed
+		}
 		if strings.Contains(t.Text, "<|message|>") && museShouldStop(acc.String()) {
 			return false
 		}
@@ -696,20 +723,24 @@ func (s *Server) streamChatMuse(w http.ResponseWriter, ctx context.Context, mode
 	}
 	stopHB()
 
-	content, calls := parseMuseOutput(acc.String(), tools, len(tools) > 0)
-	if content != "" {
+	content, calls := parseMuseOutput(acc.String(), tools, len(tools) > 0, forced)
+	// The final parse is authoritative. Anything not already streamed (an
+	// unparseable tool body surfaced as content, or a last fragment) is flushed
+	// here; a confirmed prefix is not sent twice.
+	rest := content
+	if strings.HasPrefix(content, emitted) {
+		rest = content[len(emitted):]
+	}
+	if rest != "" {
 		sw.write(chatChunk{
 			ID: id, Object: "chat.completion.chunk", Created: nowUnix(), Model: modelID,
-			Choices: []chatChoiceDelta{{Index: 0, Delta: delta{Content: content}}},
+			Choices: []chatChoiceDelta{{Index: 0, Delta: delta{Content: rest}}},
 		})
 	}
 	if len(calls) > 0 {
 		emitToolCallDeltas(sw, id, modelID, calls)
 	}
-	finish := "stop"
-	if len(calls) > 0 {
-		finish = "tool_calls"
-	}
+	finish := finishReason(usage, len(calls) > 0)
 	sw.write(chatChunk{
 		ID: id, Object: "chat.completion.chunk", Created: nowUnix(), Model: modelID,
 		Choices: []chatChoiceDelta{{Index: 0, Delta: delta{}, FinishReason: finish}},

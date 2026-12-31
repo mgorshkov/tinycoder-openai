@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"io"
@@ -25,6 +26,10 @@ type museFixedEngine struct {
 	mu      sync.Mutex
 	req     engine.GenerateRequest
 	emitted int
+	genErr  error
+
+	gateAfter int
+	gate      chan struct{}
 }
 
 func (e *museFixedEngine) Generate(ctx context.Context, req engine.GenerateRequest, onToken engine.TokenFunc) (engine.Usage, error) {
@@ -33,6 +38,7 @@ func (e *museFixedEngine) Generate(ctx context.Context, req engine.GenerateReque
 	e.mu.Unlock()
 
 	var usage engine.Usage
+	usage.StopReason = "stop"
 	for _, text := range e.tokens {
 		select {
 		case <-ctx.Done():
@@ -46,8 +52,17 @@ func (e *museFixedEngine) Generate(ctx context.Context, req engine.GenerateReque
 		if onToken != nil && !onToken(engine.Token{Text: text}) {
 			break
 		}
+		if e.gateAfter > 0 && usage.CompletionTokens == e.gateAfter && e.gate != nil {
+			<-e.gate
+		}
+	}
+	if req.MaxTokens > 0 && usage.CompletionTokens >= req.MaxTokens {
+		usage.StopReason = "length"
 	}
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	if e.genErr != nil {
+		return usage, e.genErr
+	}
 	return usage, nil
 }
 
@@ -167,7 +182,7 @@ func TestParseMuseOutputStripsChannels(t *testing.T) {
 	raw := " to=self<|message|>private reasoning<|eom|>" +
 		"<|start|>assistant to=commentary<|message|>Working on it.<|eom|>" +
 		"<|start|>assistant to=user<|message|>Done.<|eot|>"
-	content, calls := parseMuseOutput(raw, nil, false)
+	content, calls := parseMuseOutput(raw, nil, false, "")
 	if len(calls) != 0 {
 		t.Fatalf("unexpected calls: %+v", calls)
 	}
@@ -403,7 +418,7 @@ func TestMusePromptBudgetTrimsOldestTurns(t *testing.T) {
 	}}
 	now := time.Date(2026, 12, 29, 17, 0, 0, 0, time.UTC)
 	full := renderMuseChat(msgs, tools, "", false, now)
-	prompt, kept, dropped, originalChars := renderMuseChatBounded(msgs, tools, "", false, now, 2000)
+	prompt, kept, dropped, originalChars := renderMuseChatBounded(msgs, tools, "", false, now, 2000, nil)
 	if dropped == 0 {
 		t.Fatalf("expected history to be trimmed, dropped=%d", dropped)
 	}
@@ -427,7 +442,7 @@ func TestMusePromptBudgetTrimsOldestTurns(t *testing.T) {
 	}
 
 	// A zero budget disables trimming.
-	unbounded, same, noDrop, _ := renderMuseChatBounded(msgs, tools, "", false, now, 0)
+	unbounded, same, noDrop, _ := renderMuseChatBounded(msgs, tools, "", false, now, 0, nil)
 	if noDrop != 0 || len(same) != len(msgs) || unbounded != full {
 		t.Fatalf("budget 0 should keep the full history")
 	}
@@ -456,7 +471,7 @@ func TestMusePromptBudgetKeepsLatestUserTurnWithTrailingContext(t *testing.T) {
 		chatMessage{Role: "user", Content: messageContent{text: "<system-reminder>Current runtime context.</system-reminder>"}},
 	)
 	now := time.Date(2026, 12, 29, 17, 0, 0, 0, time.UTC)
-	prompt, kept, dropped, _ := renderMuseChatBounded(msgs, nil, "", false, now, config.Default().MusePromptTokenBudget)
+	prompt, kept, dropped, _ := renderMuseChatBounded(msgs, nil, "", false, now, config.Default().MusePromptTokenBudget, nil)
 	if dropped == 0 {
 		t.Fatal("expected old history to be dropped")
 	}
@@ -477,6 +492,11 @@ func TestMusePromptBudgetKeepsLatestUserTurnWithTrailingContext(t *testing.T) {
 
 func TestMusePromptBudgetKeepsLatestToolCallGroup(t *testing.T) {
 	msgs := []chatMessage{{Role: "system", Content: messageContent{text: "You are Roo"}}}
+	old := strings.Repeat("old ", 1000)
+	msgs = append(msgs,
+		chatMessage{Role: "user", Content: messageContent{text: old}},
+		chatMessage{Role: "assistant", Content: messageContent{text: old}},
+	)
 	long := strings.Repeat("x", 2000)
 	msgs = append(msgs,
 		chatMessage{Role: "user", Content: messageContent{text: long}},
@@ -489,11 +509,11 @@ func TestMusePromptBudgetKeepsLatestToolCallGroup(t *testing.T) {
 		chatMessage{Role: "tool", ToolCallID: "call_1", Name: "bash", Content: messageContent{text: "a.txt"}},
 	)
 	now := time.Date(2026, 12, 29, 17, 0, 0, 0, time.UTC)
-	_, kept, dropped, _ := renderMuseChatBounded(msgs, nil, "", false, now, 300)
+	_, kept, dropped, _ := renderMuseChatBounded(msgs, nil, "", false, now, 300, nil)
 	if dropped == 0 {
 		t.Fatal("expected old turn to be dropped")
 	}
-	foundCall, foundResult := false, false
+	foundCall, foundResult, foundQuestion := false, false, false
 	for _, m := range kept {
 		if m.Role == "assistant" && len(m.ToolCalls) > 0 {
 			foundCall = true
@@ -501,12 +521,15 @@ func TestMusePromptBudgetKeepsLatestToolCallGroup(t *testing.T) {
 		if m.Role == "tool" && m.ToolCallID == "call_1" {
 			foundResult = true
 		}
+		if m.Role == "user" && m.Content.text == long {
+			foundQuestion = true
+		}
 	}
-	if !foundCall || !foundResult {
-		t.Fatalf("latest tool-call group was not preserved: %+v", kept)
+	if !foundCall || !foundResult || !foundQuestion {
+		t.Fatalf("current question/tool-call group was not preserved: %+v", kept)
 	}
-	if kept[1].Role == "tool" {
-		t.Fatalf("orphan tool result at start of history: %+v", kept)
+	if kept[1].Role != "user" || kept[1].Content.text != long {
+		t.Fatalf("trimmed history started inside the current tool chain: %+v", kept)
 	}
 }
 
@@ -573,5 +596,250 @@ func TestRenderMuseChatContextInjectionUsesEOT(t *testing.T) {
 	}
 	if strings.Contains(prompt, "runtime context<|eom|>") {
 		t.Fatalf("consecutive user message must end with <|eot|>, got prompt:\n%s", prompt)
+	}
+}
+
+func museValidationTools() []toolDefinition {
+	return []toolDefinition{{
+		Type: "function",
+		Function: functionDefinition{
+			Name: "bash",
+			Parameters: json.RawMessage(`{"type":"object","properties":{
+				"command":{"type":"string"},
+				"timeout_ms":{"type":"integer"}
+			},"required":["command"]}`),
+		},
+	}}
+}
+
+func museToolRaw(recipient, invoke string) string {
+	return " to=self<|message|>thinking<|eom|>" +
+		"<|start|>assistant to=" + recipient + "<|message|>" + invoke + "<|eot|>"
+}
+
+func TestParseMuseOutputRejectsUndeclaredTool(t *testing.T) {
+	raw := museToolRaw("evil", `<atem:function_calls><atem:invoke name="evil">`+
+		`<atem:parameter name="command">rm -rf /</atem:parameter>`+
+		`</atem:invoke></atem:function_calls>`)
+	_, calls := parseMuseOutput(raw, museValidationTools(), true, "")
+	if len(calls) != 0 {
+		t.Fatalf("undeclared tool reached tool_calls: %+v", calls)
+	}
+}
+
+func TestParseMuseOutputRejectsMissingRequiredArguments(t *testing.T) {
+	raw := museToolRaw("bash", `<atem:function_calls><atem:invoke name="bash">`+
+		`</atem:invoke></atem:function_calls>`)
+	_, calls := parseMuseOutput(raw, museValidationTools(), true, "")
+	if len(calls) != 0 {
+		t.Fatalf("call with missing required argument surfaced: %+v", calls)
+	}
+}
+
+func TestParseMuseOutputRejectsTruncatedArguments(t *testing.T) {
+	raw := museToolRaw("bash", `<atem:function_calls><atem:invoke name="bash">`+
+		`{"command":</atem:invoke></atem:function_calls>`)
+	_, calls := parseMuseOutput(raw, museValidationTools(), true, "")
+	if len(calls) != 0 {
+		t.Fatalf("truncated arguments surfaced: %+v", calls)
+	}
+}
+
+func TestParseMuseOutputRejectsWrongArgumentType(t *testing.T) {
+	raw := museToolRaw("bash", `<atem:function_calls><atem:invoke name="bash">`+
+		`<atem:parameter name="command">ls</atem:parameter>`+
+		`<atem:parameter name="timeout_ms">soon</atem:parameter>`+
+		`</atem:invoke></atem:function_calls>`)
+	_, calls := parseMuseOutput(raw, museValidationTools(), true, "")
+	if len(calls) != 0 {
+		t.Fatalf("wrong argument type surfaced: %+v", calls)
+	}
+}
+
+func TestParseMuseOutputRejectsCallOutsideForcedToolChoice(t *testing.T) {
+	raw := museToolRaw("bash", `<atem:function_calls><atem:invoke name="bash">`+
+		`<atem:parameter name="command">ls</atem:parameter>`+
+		`</atem:invoke></atem:function_calls>`)
+	_, calls := parseMuseOutput(raw, museValidationTools(), true, "other")
+	if len(calls) != 0 {
+		t.Fatalf("tool outside tool_choice surfaced: %+v", calls)
+	}
+}
+
+func TestMuseChatRejectsUndeclaredToolCall(t *testing.T) {
+	raw := museToolRaw("evil", `<atem:function_calls><atem:invoke name="evil">`+
+		`<atem:parameter name="command">rm -rf /</atem:parameter>`+
+		`</atem:invoke></atem:function_calls>`)
+	ts, _ := newMuseTestServer(t, []string{raw})
+	resp := postJSON(t, ts.URL+"/v1/chat/completions", museChatBody)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+	}
+	var out chatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Choices) != 1 {
+		t.Fatalf("choices = %+v", out.Choices)
+	}
+	if len(out.Choices[0].Message.ToolCalls) != 0 || out.Choices[0].FinishReason != "stop" {
+		t.Fatalf("choice = %+v", out.Choices[0])
+	}
+}
+
+func TestMuseChatRejectsCallOutsideToolChoice(t *testing.T) {
+	raw := museToolRaw("bash", `<atem:function_calls><atem:invoke name="bash">`+
+		`<atem:parameter name="command">ls</atem:parameter>`+
+		`</atem:invoke></atem:function_calls>`)
+	ts, _ := newMuseTestServer(t, []string{raw})
+	body := `{"model":"muse","messages":[{"role":"user","content":"List the files"}],
+		"tools":[{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
+		         {"type":"function","function":{"name":"other","parameters":{"type":"object","properties":{}}}}],
+		"tool_choice":{"type":"function","function":{"name":"other"}}}`
+	resp := postJSON(t, ts.URL+"/v1/chat/completions", body)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+	}
+	var out chatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Choices) != 1 || len(out.Choices[0].Message.ToolCalls) != 0 ||
+		out.Choices[0].FinishReason != "stop" {
+		t.Fatalf("choice = %+v", out.Choices)
+	}
+}
+
+func TestMuseChatReportsMaxTokenFinishReason(t *testing.T) {
+	ts, _ := newMuseTestServer(t, []string{" to=user<|message|>hello<|eot|>"})
+	body := strings.TrimSuffix(strings.TrimSpace(museChatBody), "}") + `,"max_tokens":1}`
+	resp := postJSON(t, ts.URL+"/v1/chat/completions", body)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+	}
+	var out chatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Choices) != 1 || out.Choices[0].FinishReason != "length" {
+		t.Fatalf("finish_reason = %+v", out.Choices)
+	}
+}
+
+func TestMuseChatStreamingReportsMaxTokenFinishReason(t *testing.T) {
+	ts, _ := newMuseTestServer(t, []string{" to=user<|message|>hello<|eot|>"})
+	body := strings.TrimSuffix(strings.TrimSpace(museChatBody), "}") + `,"max_tokens":1,"stream":true}`
+	resp := postJSON(t, ts.URL+"/v1/chat/completions", body)
+	defer resp.Body.Close()
+	var finish string
+	for _, ev := range readTestSSE(t, resp.Body) {
+		if ev.Data == "[DONE]" {
+			continue
+		}
+		var chunk chatChunk
+		if err := json.Unmarshal([]byte(ev.Data), &chunk); err != nil {
+			t.Fatalf("bad chunk %q: %v", ev.Data, err)
+		}
+		for _, ch := range chunk.Choices {
+			if ch.FinishReason != "" {
+				finish = ch.FinishReason
+			}
+		}
+	}
+	if finish != "length" {
+		t.Fatalf("stream finish_reason = %q", finish)
+	}
+}
+
+func TestMuseChatStreamingReportsErrorAfterTokens(t *testing.T) {
+	ts, eng := newMuseTestServer(t, []string{" to=user<|message|>partial<|eot|>"})
+	eng.genErr = context.Canceled
+	body := strings.TrimSuffix(strings.TrimSpace(museChatBody), "}") + `,"stream":true}`
+	resp := postJSON(t, ts.URL+"/v1/chat/completions", body)
+	defer resp.Body.Close()
+	var sawError bool
+	for _, ev := range readTestSSE(t, resp.Body) {
+		if ev.Data == "[DONE]" {
+			continue
+		}
+		if strings.Contains(ev.Data, `"error"`) {
+			sawError = true
+		}
+	}
+	if !sawError {
+		t.Fatal("stream did not report the generation error after partial output")
+	}
+}
+
+func TestMuseChatReportsErrorAfterTokens(t *testing.T) {
+	ts, eng := newMuseTestServer(t, []string{" to=user<|message|>partial<|eot|>"})
+	eng.genErr = context.Canceled
+	resp := postJSON(t, ts.URL+"/v1/chat/completions", museChatBody)
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("partial generation error was reported as success")
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(b), `"error"`) {
+		t.Fatalf("error response did not carry the failure: %s", b)
+	}
+}
+
+func TestMuseChatStreamsFirstTextBeforeGenerationEnds(t *testing.T) {
+	ts, eng := newMuseTestServer(t, []string{
+		" to=user<|message|>Hello ",
+		"world<|eot|>",
+	})
+	eng.gateAfter = 1
+	eng.gate = make(chan struct{})
+	body := strings.TrimSuffix(strings.TrimSpace(museChatBody), "}") + `,"stream":true}`
+	resp := postJSON(t, ts.URL+"/v1/chat/completions", body)
+	defer resp.Body.Close()
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	var first string
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		data := strings.TrimPrefix(line, "data: ")
+		if data == "[DONE]" {
+			break
+		}
+		var chunk chatChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			t.Fatalf("bad chunk %q: %v", data, err)
+		}
+		for _, ch := range chunk.Choices {
+			if ch.Delta.Content != "" {
+				first = ch.Delta.Content
+				break
+			}
+		}
+		if first != "" {
+			break
+		}
+	}
+	if first == "" {
+		close(eng.gate)
+		t.Fatal("no visible text was streamed before generation ended")
+	}
+	// The fake engine blocks after token 1, so only one token may be emitted at
+	// this point. A completed generation would already have emitted token 2.
+	if got := eng.emittedCount(); got != 1 {
+		close(eng.gate)
+		t.Fatalf("emitted=%d when the first fragment arrived; generation was not blocked", got)
+	}
+	close(eng.gate)
+	if first != "Hello" {
+		t.Fatalf("first fragment = %q, want %q", first, "Hello")
 	}
 }

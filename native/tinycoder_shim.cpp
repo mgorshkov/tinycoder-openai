@@ -300,7 +300,9 @@ int tc_engine_clear_kv(tc_engine_t engine) {
 
 void tc_engine_last_generate_status(tc_engine_t engine, int *reason,
                                     char *message, int message_cap) {
-    clearError();
+    // Do not clear the shim error here: tc_engine_generate's catch stores the
+    // C++ exception text in it and Go reads it as the fallback message when the
+    // model did not record an error of its own.
     if (engine == nullptr) {
         if (reason) *reason = TC_STOP_ERROR;
         if (message && message_cap > 0) message[0] = '\0';
