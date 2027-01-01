@@ -16,7 +16,7 @@ cmake_minimum_required(VERSION 3.18.0)
 # revision, or -DTINYCODER_INFERENCE_SOURCE_DIR=<path> for an offline/local
 # checkout.
 # ---------------------------------------------------------------------------
-project(tinycoder_openai CXX)
+project(tinycoder_openai VERSION 0.5.0 DESCRIPTION "OpenAI- and Anthropic-compatible HTTP gateway for TinyCoder inference" LANGUAGES CXX)
 
 include(FetchContent)
 
@@ -40,7 +40,7 @@ set(ENABLE_AMX "Enable AMX in the inference core (Sapphire Rapids+ only)" CACHE 
 # or development builds.
 set(TINYCODER_INFERENCE_REPOSITORY "https://github.com/mgorshkov/tinycoder-inference.git"
     CACHE STRING "Git repository for tinycoder-inference")
-set(TINYCODER_INFERENCE_TAG "3a72d8ae6da5ce4438fc20e9bd85a1e73b683af9"
+set(TINYCODER_INFERENCE_TAG "e55cfc8f6e9a3553d7c9d50632e64ea1a80d64fa"
     CACHE STRING "Git tag/branch/commit for tinycoder-inference")
 set(TINYCODER_INFERENCE_SOURCE_DIR ""
     CACHE PATH "Local tinycoder-inference checkout (bypasses FetchContent)")
