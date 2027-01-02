@@ -195,12 +195,11 @@ Other requests keep the `400` above. The default window is **262,144 tokens
 (256K)**; `max_seq_len` and per-model `context_length` override it, and the
 built-in registry covers the checkpoints benchmarked in
 `../tinycoder-inference` (including the Ornith, Bonsai, GigaChat, Nemotron,
-Inkling, Qwen4, GLM, Muse-Glimmer, and Qwen2.5/Qwen3.5 variants). The GLM
-registry entry advertises 2,048 tokens because the dedicated `glm5-next` engine
-currently caps its context at that size; `/v1/models` reports the window the
-engine actually granted once a model is loaded, separately from the registry
-ceiling. Both
-Muse-Glimmer formats are registered: the official Q4_K GGUF
+Dory2, Inkling, Qwen4, GLM, Muse-Glimmer, and Qwen2.5/Qwen3.5 variants). The
+GLM registry entry advertises 2,048 tokens because the dedicated `glm5-next`
+engine currently caps its context at that size; `/v1/models` reports the window
+the engine actually granted once a model is loaded, separately from the registry
+ceiling. Both Muse-Glimmer formats are registered: the official Q4_K GGUF
 (`muse-glimmer-1.5-30b`) and Meta's packed INT4 folder
 (`muse-glimmer-1.5-30b-packed`, requantized to Q4_K at load). Their registry
 entries request the default 256K window; the engine's Muse auto window is 2,048
@@ -210,7 +209,11 @@ is opt-in via `TINYCODER_SPEC_DRAFTER=dflash` (requiring
 `dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` beside the GGUF) and is never
 prebuilt in Auto mode. `TINYCODER_SPEC=0` disables speculative decoding and
 reproduces the base row; `TINYCODER_SPEC_DRAFTER=ngram` selects n-gram
-explicitly.
+explicitly. The NVIDIA Nemotron checkpoints live under `nvidia/nemotron/` in
+the registry: Nemotron-3.5-Bolt-E4B, Dory2.0-4B (`dory2.0-4b`, architecture
+`dory2`), and Nemotron-Cascade-14B-Thinking (`nemotron-cascade-14b-thinking`,
+architecture `qwen3`). Dory2.0-4B advertises the default 256K window;
+Nemotron-Cascade-14B-Thinking keeps the checkpoint's 32,768-token window.
 
 ### Health and readiness
 

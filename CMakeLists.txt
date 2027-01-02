@@ -1,3 +1,27 @@
+#
+# ⚡ TinyCoder AI
+#
+# Copyright (c) 2026-2027 Mikhail Gorshkov (mikhail.gorshkov@gmail.com)
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+#
+
 cmake_minimum_required(VERSION 3.18.0)
 
 # TinyCoder OpenAI Provider — native bridge build
@@ -40,7 +64,7 @@ set(ENABLE_AMX "Enable AMX in the inference core (Sapphire Rapids+ only)" CACHE 
 # or development builds.
 set(TINYCODER_INFERENCE_REPOSITORY "https://github.com/mgorshkov/tinycoder-inference.git"
     CACHE STRING "Git repository for tinycoder-inference")
-set(TINYCODER_INFERENCE_TAG "e55cfc8f6e9a3553d7c9d50632e64ea1a80d64fa"
+set(TINYCODER_INFERENCE_TAG "f78a90779b15ef99abc0b78c3b3b9545b048fb1a"
     CACHE STRING "Git tag/branch/commit for tinycoder-inference")
 set(TINYCODER_INFERENCE_SOURCE_DIR ""
     CACHE PATH "Local tinycoder-inference checkout (bypasses FetchContent)")

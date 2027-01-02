@@ -1,3 +1,27 @@
+/*
+ ⚡ TinyCoder AI
+
+ Copyright (c) 2026-2027 Mikhail Gorshkov (mikhail.gorshkov@gmail.com)
+
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+*/
+
 package config
 
 import (
@@ -869,31 +893,35 @@ func TestDefaultMaxSeqLenIs256K(t *testing.T) {
 // maxima (Ornith-1.5-9B and Ternary-Bonsai-2-27B) are kept; the other entries,
 // including both Muse-Glimmer formats, use the 256K gateway default (Muse's
 // engine auto window is 2,048; an explicit request above that activates its
-// two-card split and can grant up to 1M).
+// two-card split and can grant up to 1M). Nemotron-Cascade-14B-Thinking keeps
+// the checkpoint's 32,768-token context_length, and Dory2.0-4B the 256K
+// default its GGUF metadata advertises.
 func TestBuiltinModelsIncludeBenchmarkedModels(t *testing.T) {
 	want := map[string]int{
-		"qwen3.6-35b-a3b":              262144,
-		"qwen3.8-27b":                  262144,
-		"qwen2.5-coder-1.5b":           262144,
-		"qwen2.5-coder-1.5b-iq3-xxs":   262144,
-		"qwen3.5-4b":                   262144,
-		"qwen2.5-coder-7b":             262144,
-		"qwen2.5-coder-7b-iq2-s":       262144,
-		"gemma4-26b-a4b":               262144,
-		"exlv3":                        12288,
-		"bonsai-2-27b":                 64256,
-		"bonsai-2-27b-ptq1-0":          64256,
-		"ornith-1.5-9b":                196352,
-		"ornith-1.5-35b-a3b":           262144,
-		"inkling-2-mini":               262144,
-		"gigachat3.1-10b-a1.8b-q6-k":   262144,
-		"gigachat3.1-10b-a1.8b-q4-k-m": 262144,
-		"nemotron-3.5-bolt-e4b":        262144,
-		"qwen4-35b-a3b":                262144,
-		"glm-5.3-flash":                2048,
-		"qwen2.5-0.5b":                 262144,
-		"muse-glimmer-1.5-30b":         262144,
-		"muse-glimmer-1.5-30b-packed":  262144,
+		"qwen3.6-35b-a3b":               262144,
+		"qwen3.8-27b":                   262144,
+		"qwen2.5-coder-1.5b":            262144,
+		"qwen2.5-coder-1.5b-iq3-xxs":    262144,
+		"qwen3.5-4b":                    262144,
+		"qwen2.5-coder-7b":              262144,
+		"qwen2.5-coder-7b-iq2-s":        262144,
+		"gemma4-26b-a4b":                262144,
+		"exlv3":                         12288,
+		"bonsai-2-27b":                  64256,
+		"bonsai-2-27b-ptq1-0":           64256,
+		"ornith-1.5-9b":                 196352,
+		"ornith-1.5-35b-a3b":            262144,
+		"inkling-2-mini":                262144,
+		"gigachat3.1-10b-a1.8b-q6-k":    262144,
+		"gigachat3.1-10b-a1.8b-q4-k-m":  262144,
+		"nemotron-3.5-bolt-e4b":         262144,
+		"qwen4-35b-a3b":                 262144,
+		"glm-5.3-flash":                 2048,
+		"qwen2.5-0.5b":                  262144,
+		"muse-glimmer-1.5-30b":          262144,
+		"muse-glimmer-1.5-30b-packed":   262144,
+		"dory2.0-4b":                    262144,
+		"nemotron-cascade-14b-thinking": 32768,
 	}
 
 	got := map[string]int{}

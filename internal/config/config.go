@@ -1,3 +1,27 @@
+/*
+ ⚡ TinyCoder AI
+
+ Copyright (c) 2026-2027 Mikhail Gorshkov (mikhail.gorshkov@gmail.com)
+
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+*/
+
 // Package config loads tinycoder-openai server configuration from a JSON file,
 // environment variables and command-line flags (in increasing precedence).
 package config
@@ -276,7 +300,7 @@ func builtinModels() []RegistryModel {
 		{
 			ID:            "nemotron-3.5-bolt-e4b",
 			Name:          "NVIDIA Nemotron-3.5-Bolt-E4B",
-			File:          "nemotron/NVIDIA-Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
+			File:          "nvidia/nemotron/NVIDIA-Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
 			Architecture:  "gemma4",
 			Quantization:  "Q4_K_M",
 			ContextLength: 262144,
@@ -327,6 +351,24 @@ func builtinModels() []RegistryModel {
 			Quantization:  "fractional_q4",
 			ContextLength: 262144,
 			Description:   "Same 30B model loaded from Meta's packed INT4 folder (requantized to Q4_K at load; slower than the Q4_K GGUF).",
+		},
+		{
+			ID:            "dory2.0-4b",
+			Name:          "NVIDIA-Nemotron-Labs Dory2.0-4B",
+			File:          "nvidia/nemotron/Dory2.0-4B-Q4_K_M.gguf",
+			Architecture:  "dory2",
+			Quantization:  "Q4_K_M",
+			ContextLength: 262144,
+			Description:   "4B looped hybrid (gated-delta-product / full-attention / relu2-MLP) benchmark model.",
+		},
+		{
+			ID:            "nemotron-cascade-14b-thinking",
+			Name:          "NVIDIA Nemotron-Cascade-14B-Thinking",
+			File:          "nvidia/nemotron/Nemotron-Cascade-14B-Thinking-Q4_K_M.gguf",
+			Architecture:  "qwen3",
+			Quantization:  "Q4_K_M",
+			ContextLength: 32768,
+			Description:   "14B dense Qwen3 thinking model with a 32,768-token context.",
 		},
 	}
 }
