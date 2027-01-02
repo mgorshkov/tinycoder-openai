@@ -44,6 +44,24 @@
 #include <string>
 #include <vector>
 
+#ifdef USE_CUDA
+// The engine keeps its CUDA stream / cuBLAS handle in thread-local storage
+// (tinycoder-inference: `inline thread_local cudaStream_t g_stream`), so a
+// forward only runs on a thread that initialised them first -- otherwise
+// GPUModel::forward refuses with "GPU forward on a thread with no CUDA stream"
+// and the request silently falls back to the CPU path (host K/V cache). The
+// engine exposes the per-thread initialiser as tinycoder::gpu::ensureThreadCuda()
+// (defined with external linkage in tinycoder_core, which this bridge links).
+//
+// Declared here instead of via the engine's public GPU header on purpose:
+// tinycoder_core exposes the CUDA include directories as PRIVATE, so the CUDA
+// headers are not on this target's include path. ensureThreadCuda() takes and
+// returns no CUDA types, so a plain declaration is enough.
+namespace tinycoder::gpu {
+    bool ensureThreadCuda();
+}
+#endif
+
 namespace {
 
 // Per-thread last-error storage; the Go side reads it immediately after a
@@ -76,6 +94,23 @@ inline bool abortRequested() {
     }
     return false;
 }
+
+#ifdef USE_CUDA
+// Initialise THIS thread's CUDA stream + cuBLAS handle. The engine keeps them in
+// thread-local state and its forward refuses to run on a thread that never
+// initialised them, so this is exactly the call its own error message asks for
+// ("call cudaSetDevice() then ensureThreadCuda()"). It is idempotent per thread
+// (a thread_local std::once_flag inside the engine), so calling it before every
+// load/generate is cheap. Not fatal: if it fails the engine falls back to the
+// CPU path on its own, and the message explains why offload is inactive.
+void ensureThreadCudaForCall() {
+    if (tinycoder::gpu::ensureThreadCuda()) {
+        return;
+    }
+    std::cerr << "[TinyCoder] CUDA init on this thread failed; requests served "
+                 "on it will use the CPU path" << std::endl;
+}
+#endif
 
 // Copies src into dst (capacity cap), truncating and always NUL-terminating.
 void copyOut(const std::string &src, char *dst, int cap) {
@@ -132,6 +167,11 @@ int tc_engine_load(tc_engine_t engine, const char *model_path, int n_threads,
         setError("empty model path");
         return 1;
     }
+    #ifdef USE_CUDA
+       // The (possibly eager) GPU upload below runs on this thread; initialise its
+       // CUDA state first so a later forward on the same thread finds it ready.
+       ensureThreadCudaForCall();
+   #endif
     auto *model = static_cast<tinycoder::Model *>(engine);
     try {
         auto &cfg = const_cast<tinycoder::ModelConfig &>(model->config());
@@ -346,6 +386,14 @@ int tc_engine_generate(tc_engine_t engine, const char *prompt, int max_tokens,
         setError("null engine handle");
         return -1;
     }
+   #ifdef USE_CUDA
+      // The forward runs on THIS thread, and the engine's CUDA stream + cuBLAS
+      // handle are thread-local. Initialise them here so a forward served by a
+      // thread other than the one that loaded the model does not fail with
+      // "GPU forward on a thread with no CUDA stream" and silently fall back to
+      // the CPU path (host K/V cache).
+      ensureThreadCudaForCall();
+  #endif
     auto *model = static_cast<tinycoder::Model *>(engine);
     try {
         tinycoder::InferenceParams params;
